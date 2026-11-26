@@ -546,6 +546,16 @@ export const animateFolderToggle = (win, group, collapsed) => {
     : [];
 
   const hadActiveAnim = ACTIVE_TOGGLE_ANIMS.has(group);
+  const reducedMotion = prefersReducedMotion(win);
+
+  // When interrupting an in-flight expand with a collapse, `[collapsed]` is
+  // already set on `group`. Mark ATTR_COLLAPSING *before* any layout/style read
+  // so Gecko does not flush `display: none !important` and cancel the in-flight
+  // child WAAPI animations before we sample their live height, opacity & Y.
+  if (collapsed && hadActiveAnim && !reducedMotion && container && childItems.length > 0) {
+    group.setAttribute(ATTR_COLLAPSING, "true");
+  }
+
   const inFlightHeight =
     hadActiveAnim && container
       ? Math.max(0, Math.round(container.getBoundingClientRect?.().height || 0))
@@ -554,7 +564,7 @@ export const animateFolderToggle = (win, group, collapsed) => {
   // Sample in-flight child opacity & Y offset BEFORE cancelling so rapid
   // open↔close↔open reversals continue seamlessly without a 0/1 opacity blink.
   const inFlightChildStates = new Map();
-  if (hadActiveAnim && childItems.length > 0) {
+  if (hadActiveAnim && !reducedMotion && childItems.length > 0) {
     for (const item of childItems) {
       const sample = sampleChildVisualState(win, item);
       if (sample) inFlightChildStates.set(item, sample);
@@ -563,7 +573,7 @@ export const animateFolderToggle = (win, group, collapsed) => {
 
   cancelActiveToggleAnimation(group);
 
-  if (prefersReducedMotion(win)) {
+  if (reducedMotion) {
     clearContainerAnimStyles(container);
     group.removeAttribute?.(ATTR_COLLAPSING);
     return;
@@ -573,6 +583,15 @@ export const animateFolderToggle = (win, group, collapsed) => {
     clearContainerAnimStyles(container);
     group.removeAttribute?.(ATTR_COLLAPSING);
     return;
+  }
+
+  // Re-assert ATTR_COLLAPSING immediately after cancelling the prior animation
+  // and BEFORE resolveFolderEasing() calls getComputedStyle(group), avoiding
+  // any intermediate style flush that could apply `display: none`.
+  if (collapsed) {
+    group.setAttribute(ATTR_COLLAPSING, "true");
+  } else {
+    group.removeAttribute?.(ATTR_COLLAPSING);
   }
 
   const animatedSet = new Set(childItems);

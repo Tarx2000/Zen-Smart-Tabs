@@ -366,12 +366,27 @@ test("CSS collapse rules allow mid-collapse WAAPI, honor data-zao-drag-collapse,
     ".zao-folder-tab-count must not animate layout-thrashing max-width/padding properties",
   );
 
-  // Native Zen luminous glow tokens & squircle corner-shape
+  // Native Zen luminous glow tokens & squircle corner-shape (avoiding box-shadow IACVT)
+  const concreteBaseShadow = "0 0.8px 1.5px 0px light-dark(rgba(0, 0, 0, 0.15), rgba(0, 0, 0, 0.05))";
   assert.ok(
     folderCss.includes("--tab-background-color-selected") &&
-      folderCss.includes("--tab-box-shadow-selected") &&
+      folderCss.includes(concreteBaseShadow) &&
       folderCss.includes("corner-shape: superellipse(var(--zen-squircle-value, 1.3))"),
-    "styles/folder-engine.css must use Zen's native selected surface, shadow tokens & squircle corner-shape",
+    "styles/folder-engine.css must use Zen's native selected surface, concrete base shadow & squircle corner-shape",
+  );
+  assert.ok(
+    !folderCss.includes("var(--tab-box-shadow-selected") &&
+      !libraryCss.includes("var(--tab-box-shadow-selected") &&
+      !userChrome.includes("var(--tab-box-shadow-selected"),
+    "comma-separated box-shadow lists must not use var(--tab-box-shadow-selected) (IACVT when 'none')",
+  );
+  assert.ok(
+    libraryCss.includes(concreteBaseShadow) && userChrome.includes(concreteBaseShadow),
+    "styles/folder-library.css and userChrome.css must use Zen's concrete base shadow in glow stacks",
+  );
+  assert.ok(
+    !userChrome.includes(".zao-backup-btn:active"),
+    "userChrome.css must not duplicate .zao-backup-btn:active press scale owned by settings-ui.css",
   );
   assert.ok(
     folderCss.includes("scale: var(--zen-active-tab-scale, 0.985);"),
@@ -681,11 +696,41 @@ test("animateFolderToggle is fully interruptible across rapid open → close →
     transform: "translate3d(0, -2.5px, 0)",
   });
 
-  // 3. Interrupt again at 300px -> close!
+  // 3. Interrupt mid-expand with collapse! Verify ATTR_COLLAPSING is ALREADY set
+  // BEFORE measuring container.getBoundingClientRect() and sampling child computed styles
+  // so Gecko never flushes `display: none` onto inactive children during mid-flight sampling.
   container._rectHeight = 300;
   simulatedChildOpacity = "0.8";
   simulatedChildTransform = "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -1, 0, 1)";
+  group.setAttribute("collapsed", "");
+  const collapsingAtRectRead = [];
+  const collapsingAtChildSample = [];
+  const origGetRect = container.getBoundingClientRect;
+  container.getBoundingClientRect = function () {
+    collapsingAtRectRead.push(group.getAttribute(ATTR_COLLAPSING));
+    return origGetRect.call(this);
+  };
+  const origGetComputedStyle = win.getComputedStyle;
+  win.getComputedStyle = (el) => {
+    if (el.localName === "tab") {
+      collapsingAtChildSample.push(group.getAttribute(ATTR_COLLAPSING));
+    }
+    return origGetComputedStyle(el);
+  };
+
   animateFolderToggle(win, group, true);
+  container.getBoundingClientRect = origGetRect;
+  win.getComputedStyle = origGetComputedStyle;
+
+  assert.equal(
+    collapsingAtRectRead[0],
+    "true",
+    "ATTR_COLLAPSING must be 'true' BEFORE reading inFlightHeight when interrupting expand with collapse",
+  );
+  assert.ok(
+    collapsingAtChildSample.length > 0 && collapsingAtChildSample.every((v) => v === "true"),
+    "ATTR_COLLAPSING must be 'true' BEFORE sampling child opacity/transform when interrupting expand with collapse",
+  );
   assert.equal(openAnim1.cancelled, true);
   assert.equal(group.getAttribute(ATTR_COLLAPSING), "true");
   const closeAnim2 = container._animations[2];

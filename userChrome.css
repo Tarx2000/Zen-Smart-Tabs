@@ -293,13 +293,9 @@ tab-group.zao-minimal {
   padding: 5px 12px;
   font-size: 12px;
   cursor: pointer;
-  transition: background-color 120ms ease, filter 120ms ease, scale 100ms ease;
 }
 .zao-backup-btn:hover {
   background: color-mix(in srgb, currentColor 16%, transparent);
-}
-.zao-backup-btn:active {
-  scale: 0.98;
 }
 .zao-backup-btn:focus-visible {
   outline: 2px solid AccentColor;
@@ -1366,7 +1362,7 @@ tab-group:not([split-view-group]):not([atg-folder-look])[drag-image] > .tab-grou
     color-mix(in srgb, var(--tab-background-color-selected, rgba(255, 255, 255, 0.2)) 88%, var(--atg-folder-tint, var(--zen-primary-color, AccentColor)) 12%)
   ) !important;
   box-shadow:
-    var(--tab-box-shadow-selected, 0 0.8px 1.5px 0px rgba(0, 0, 0, 0.14)),
+    0 0.8px 1.5px 0px light-dark(rgba(0, 0, 0, 0.15), rgba(0, 0, 0, 0.05)),
     inset 0 1px 0 0 light-dark(rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.2)),
     0 0 16px -2px light-dark(
       color-mix(in srgb, var(--atg-folder-tint, var(--zen-primary-color, AccentColor)) 24%, transparent),
@@ -1495,7 +1491,6 @@ zen-workspace [data-zao-in-flight] { visibility: hidden !important; }
   :is(#tab-wand-button, .zao-organize-button) .zao-loading-arc,
   .zao-spinner-svg .zao-loading-arc,
   .zao-spinner,
-  .zao-backup-btn,
   .zao-row-grip,
   .zao-color-popover,
   button.zao-preset,
