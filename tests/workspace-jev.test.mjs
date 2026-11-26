@@ -1,6 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildWorkspaceJevPayload, classifyWorkspaceUnitsWithJev, evaluateWorkspaceAnswer, isGenericWorkspaceName } from "../modules/workspace-jev.mjs";
+import {
+  buildWorkspaceJevPayload,
+  classifyWorkspaceUnitsWithJev,
+  evaluateWorkspaceAnswer,
+  isCatchAllWorkspaceName,
+  isGenericWorkspaceName,
+  isPlaceholderWorkspaceName,
+} from "../modules/workspace-jev.mjs";
+import { estimateJevTokens, JEV_SAFE_MAX_TOKENS_PER_REQUEST } from "../modules/jev.mjs";
 
 const spaces = [{ id: "a", name: "SocialMedia" }, { id: "b", name: "Development" }];
 const unit = (name = "Flutter packages") => ({ id: name, name, kind: "group", workspaceId: "a", tabs: [] });
@@ -173,4 +181,242 @@ test("Zero or one Space and empty input make no network request", async () => {
     assert.deepEqual(await classifyWorkspaceUnitsWithJev({ units: [unit()], workspaces, fetchImpl }), { decisions: [], errors: [] });
   }
   assert.deepEqual(await classifyWorkspaceUnitsWithJev({ units: [], workspaces: spaces, fetchImpl }), { decisions: [], errors: [] });
+});
+
+test("German and English catch-all Space names are recognized without false positives on topic Spaces", () => {
+  const catchAllNames = [
+    "Allgemein",
+    "allgemein",
+    "Allgemeines",
+    "🏠 Allgemein",
+    "1. Allgemein",
+    "Sonstiges",
+    "Standard",
+    "Start",
+    "Startseite",
+    "Haupt",
+    "Hauptbereich",
+    "Unsortiert",
+    "Posteingang",
+    "General",
+    "Default",
+    "Default Space",
+    "Main",
+    "Misc",
+    "Misc.",
+    "Inbox",
+    "📥 Inbox",
+    "Home",
+    "Unsorted",
+  ];
+  for (const name of catchAllNames) {
+    assert.equal(isCatchAllWorkspaceName(name), true, `Expected catch-all: ${name}`);
+    assert.equal(isGenericWorkspaceName(name), true, `Expected generic: ${name}`);
+    assert.equal(isPlaceholderWorkspaceName(name), false, `Catch-all should not be placeholder: ${name}`);
+  }
+
+  const placeholders = ["", "   ", "💻", "Space2", "Workspace 3", "Arbeitsbereich 1", "Bereich 2", "Raum 1"];
+  for (const name of placeholders) {
+    assert.equal(isPlaceholderWorkspaceName(name), true, `Expected placeholder: ${name}`);
+    assert.equal(isGenericWorkspaceName(name), true, `Expected generic: ${name}`);
+    assert.equal(isCatchAllWorkspaceName(name), false, `Placeholder should not be catch-all: ${name}`);
+  }
+
+  const topicSpaces = [
+    "Code",
+    "Social Media",
+    "SocialMedia",
+    "Shopping",
+    "Design",
+    "Arbeit",
+    "Work",
+    "Personal",
+    "Privat",
+    "Finanzen",
+    "Home Office",
+    "Allgemeinmedizin",
+    "Startups",
+    "Restaurants",
+    "Maintenance",
+    "Code Space",
+  ];
+  for (const name of topicSpaces) {
+    assert.equal(isGenericWorkspaceName(name), false, `Topic Space must NOT be generic: ${name}`);
+    assert.equal(isCatchAllWorkspaceName(name), false, `Topic Space must NOT be catch-all: ${name}`);
+  }
+});
+
+test("Catch-all Spaces like Allgemein describe fallback-only role and never leak misplaced tabs into criteria", () => {
+  const userSpaces = [
+    {
+      id: "allg",
+      name: "Allgemein",
+      examples: [
+        { title: "MISPLACED-GITHUB-PR", hostname: "github.com" },
+        { title: "MISPLACED-AMAZON-CART", hostname: "amazon.de" },
+      ],
+    },
+    { id: "code", name: "Code", examples: [] },
+    { id: "social", name: "Social Media", examples: [] },
+    { id: "shop", name: "Shopping", examples: [] },
+  ];
+  const folderUnit = {
+    id: "folder_1",
+    name: "Antigravity Plugins",
+    kind: "folder",
+    workspaceId: "allg",
+    tabs: [
+      { title: "Plugin SDK Docs", hostname: "docs.antigravity.dev", url: "https://docs.antigravity.dev/plugins/sdk?token=secret" },
+      { title: "MCP Servers Repo", hostname: "github.com", url: "https://github.com/modelcontextprotocol/servers" },
+      { title: "@modelcontextprotocol/sdk", hostname: "npmjs.com", url: "https://www.npmjs.com/package/@modelcontextprotocol/sdk" },
+    ],
+    groupNames: ["Templates"],
+  };
+
+  const payload = buildWorkspaceJevPayload({
+    model: "jev-1.13.0",
+    workspaces: userSpaces,
+    units: [folderUnit],
+  });
+
+  // Catch-all Space metadata & fallback criterion without leaked misplaced tabs
+  assert.equal(payload.state.spaces[0].generic, true);
+  assert.equal(payload.state.spaces[0].catchAll, true);
+  assert.equal(payload.state.spaces[1].generic, false);
+  assert.equal(payload.state.spaces[1].catchAll, false);
+  assert.match(payload.questions.unit_0.criteria.allg, /catch-all\/fallback/i);
+  assert.doesNotMatch(payload.questions.unit_0.criteria.allg, /MISPLACED-GITHUB-PR|MISPLACED-AMAZON-CART/);
+  assert.match(payload.questions.unit_0.criteria.code, /NAME is the highest authority/);
+
+  // Folder unit is ONE indivisible question with concise summary, domains, and sanitized URL paths (no query secrets!)
+  assert.equal(Object.keys(payload.questions).length, 1);
+  const stateUnit = payload.state.units[0];
+  assert.equal(stateUnit.kind, "folder");
+  assert.equal(stateUnit.name, "Antigravity Plugins");
+  assert.match(stateUnit.summary, /Antigravity Plugins/);
+  assert.match(stateUnit.summary, /github\.com/);
+  assert.deepEqual(stateUnit.domains, ["docs.antigravity.dev", "github.com", "npmjs.com"]);
+  assert.equal(stateUnit.tabs[0].path, "/plugins/sdk");
+  assert.doesNotMatch(JSON.stringify(payload), /token=secret/);
+  assert.ok(estimateJevTokens(payload) < JEV_SAFE_MAX_TOKENS_PER_REQUEST);
+});
+
+test("Catch-all Allgemein routes strong topic fits into Code/Social Media/Shopping without trapping them, while blocking noise and keeping topic ping-pong protection", () => {
+  const fourSpaces = [
+    { id: "allg", name: "Allgemein" },
+    { id: "code", name: "Code" },
+    { id: "social", name: "Social Media" },
+    { id: "shop", name: "Shopping" },
+  ];
+  const twoSpaces = [
+    { id: "allg", name: "Allgemein" },
+    { id: "code", name: "Code" },
+  ];
+  const fromAllgemein = { id: "u1", name: "Antigravity Plugins", kind: "folder", workspaceId: "allg", tabs: [] };
+  const fromCode = { id: "u2", name: "Self-Hosted Media", kind: "folder", workspaceId: "code", tabs: [] };
+
+  // 2 Spaces (Allgemein + Code): 0.70 vs 0.30 MUST escape Allgemein (previously blocked by 1.5/2 = 0.75!)
+  const twoSpaceEscape = evaluateWorkspaceAnswer(fromAllgemein, twoSpaces, {
+    probabilities: { allg: 0.30, code: 0.70 },
+  });
+  assert.equal(twoSpaceEscape.shouldMove, true);
+  assert.equal(twoSpaceEscape.toWorkspaceId, "code");
+
+  // 2 Spaces coin flip (0.48 vs 0.52) stays in Allgemein
+  assert.equal(
+    evaluateWorkspaceAnswer(fromAllgemein, twoSpaces, { probabilities: { allg: 0.48, code: 0.52 } }).shouldMove,
+    false,
+  );
+
+  // 4 Spaces: Code wins cleanly over Allgemein and all rival topics -> escapes Allgemein
+  const fourSpaceEscape = evaluateWorkspaceAnswer(fromAllgemein, fourSpaces, {
+    probabilities: { allg: 0.39, code: 0.45, social: 0.10, shop: 0.06 },
+  });
+  assert.equal(fourSpaceEscape.shouldMove, true);
+  assert.equal(fourSpaceEscape.toWorkspaceId, "code");
+
+  // 4 Spaces: Shopping loose tab escapes Allgemein -> Shopping
+  const shopEscape = evaluateWorkspaceAnswer(
+    { id: "u_shop", name: "Amazon Headphones", kind: "tab", workspaceId: "allg", tabs: [] },
+    fourSpaces,
+    { probabilities: { allg: 0.20, code: 0.05, social: 0.05, shop: 0.70 } },
+  );
+  assert.equal(shopEscape.shouldMove, true);
+  assert.equal(shopEscape.toWorkspaceId, "shop");
+
+  // 4 Spaces: flat noise across all Spaces stays in Allgemein
+  assert.equal(
+    evaluateWorkspaceAnswer(fromAllgemein, fourSpaces, {
+      probabilities: { allg: 0.25, code: 0.27, social: 0.24, shop: 0.24 },
+    }).shouldMove,
+    false,
+  );
+
+  // 4 Spaces: ambiguous tie between two rival topic Spaces (Code 0.35 vs Social 0.31) stays in Allgemein
+  assert.equal(
+    evaluateWorkspaceAnswer(fromAllgemein, fourSpaces, {
+      probabilities: { allg: 0.34, code: 0.35, social: 0.31, shop: 0.00 },
+    }).shouldMove,
+    false,
+  );
+
+  // Ping-pong protection: item already in topic Space `Code` does NOT bounce to `Allgemein` or `Social Media` on weak margin
+  assert.equal(
+    evaluateWorkspaceAnswer(fromCode, fourSpaces, {
+      probabilities: { allg: 0.48, code: 0.40, social: 0.06, shop: 0.06 },
+    }).shouldMove,
+    false,
+  );
+  assert.equal(
+    evaluateWorkspaceAnswer(fromCode, fourSpaces, {
+      probabilities: { allg: 0.05, code: 0.42, social: 0.48, shop: 0.05 },
+    }).shouldMove,
+    false,
+  );
+
+  // Truly unrelated tab in `Code` DOES return cleanly to `Allgemein`
+  const returnToCatchAll = evaluateWorkspaceAnswer(fromCode, fourSpaces, {
+    probabilities: { allg: 0.78, code: 0.10, social: 0.06, shop: 0.06 },
+  });
+  assert.equal(returnToCatchAll.shouldMove, true);
+  assert.equal(returnToCatchAll.toWorkspaceId, "allg");
+});
+
+test("Single-unit token limit error (HTTP 413 / max_tokens) retries in compactMode and succeeds", async () => {
+  const userSpaces = [{ id: "allg", name: "Allgemein" }, { id: "code", name: "Code" }];
+  const bigFolder = {
+    id: "big_folder",
+    name: "Self-Hosted Media",
+    kind: "folder",
+    workspaceId: "allg",
+    tabs: Array.from({ length: 12 }, (_, i) => ({
+      title: `Tab ${i} Self-Hosted Jellyfin Docker Compose Config`,
+      hostname: `host-${i}.dev`,
+      url: `https://host-${i}.dev/docs/setup/guide`,
+    })),
+  };
+
+  const payloads = [];
+  const result = await classifyWorkspaceUnitsWithJev({
+    units: [bigFolder],
+    workspaces: userSpaces,
+    settings,
+    wait: async () => {},
+    fetchImpl: async (_url, init) => {
+      const parsed = JSON.parse(init.body);
+      payloads.push(parsed);
+      if (payloads.length === 1) {
+        return new Response("", { status: 413 });
+      }
+      return response({ unit_0: { choice: "code", probabilities: { allg: 0.12, code: 0.88 } } });
+    },
+  });
+
+  assert.equal(payloads.length, 2);
+  assert.ok(payloads[0].state.units[0].summary, "Initial request includes full folder summary");
+  assert.equal(payloads[1].state.units[0].summary, undefined, "Compact retry strips summary");
+  assert.equal(payloads[1].state.units[0].tabs.length, 3, "Compact retry trims sample tabs to 3");
+  assert.equal(result.errors.length, 0);
+  assert.equal(result.decisions[0].toWorkspaceId, "code");
+  assert.equal(result.decisions[0].shouldMove, true);
 });

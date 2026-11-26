@@ -87,6 +87,21 @@ export const undoLastWorkspaceSort = (win = globalThis.window) =>
     return outcome;
   }, win);
 
+export const buildWorkspaceAnimationEntries = (readyMoves, spacesById = new Map()) =>
+  readyMoves.map(({ unit, toWorkspaceId }) => ({
+    node: unit._node,
+    label: unit.name,
+    fromWorkspaceId: unit.workspaceId,
+    toWorkspaceId,
+    sourceSpaceId: unit.workspaceId,
+    targetSpaceId: toWorkspaceId,
+    sourceSpaceName: spacesById.get(unit.workspaceId)?.name || "",
+    targetSpaceName: spacesById.get(toWorkspaceId)?.name || "",
+    isFolder: unit.kind === "folder" || unit.kind === "group",
+    kind: unit.kind,
+    tabCount: Array.isArray(unit.tabs) ? unit.tabs.length : 0,
+  }));
+
 export const organizeWorkspaces = (win = globalThis.window) => withSortSession("workspaces", async (signal) => {
   const toast = (message, options = {}) => showToast(message, { ...options, targetWindow: win });
   const run = { startedAt: Date.now(), finished: false, aborted: false, failed: false, moved: 0, kept: 0, excluded: 0, errors: [], moves: [] };
@@ -135,13 +150,25 @@ export const organizeWorkspaces = (win = globalThis.window) => withSortSession("
     try {
       // Freeze validation before the first mutation so one planned move cannot
       // invalidate the neighbours of a later one.
+      const currentSpacesById = new Map(
+        (win.gZenWorkspaces.getWorkspaces?.() || []).map((space) => [space.uuid, space]),
+      );
+      const originalSpacesById = new Map(snapshot.workspaces.map((space) => [space.id, space]));
+
       const ready = moves.filter(({ unit, toWorkspaceId }) => {
-        const currentSpaces = win.gZenWorkspaces.getWorkspaces?.() || [];
-        const target = currentSpaces.find((space) => space.uuid === toWorkspaceId);
-        const original = snapshot.workspaces.find((space) => space.id === toWorkspaceId);
-        const source = currentSpaces.find((space) => space.uuid === unit.workspaceId);
-        const originalSource = snapshot.workspaces.find((space) => space.id === unit.workspaceId);
-        if (workspaceUnitIsUnchanged(unit) && target?.name === original?.name && source?.name === originalSource?.name) return true;
+        const target = currentSpacesById.get(toWorkspaceId);
+        const original = originalSpacesById.get(toWorkspaceId);
+        const source = currentSpacesById.get(unit.workspaceId);
+        const originalSource = originalSpacesById.get(unit.workspaceId);
+        if (
+          workspaceUnitIsUnchanged(unit) &&
+          target &&
+          source &&
+          (target.name || "") === (original?.name || "") &&
+          (source.name || "") === (originalSource?.name || "")
+        ) {
+          return true;
+        }
         errors.push({ unit, phase: "move", reason: t("error.elementOrSpaceChanged", null, win) });
         return false;
       });
@@ -153,26 +180,15 @@ export const organizeWorkspaces = (win = globalThis.window) => withSortSession("
       // and keep retries outside the animation callback so motion never stalls for 350ms.
       mutating = true;
       try {
-        await animateSidebarChanges(win, () => {
-          for (const decision of ready) {
-            if (signal.aborted) break;
-            const { unit, toWorkspaceId } = decision;
-            try {
-              moveWorkspaceUnit(win, unit, toWorkspaceId);
-              movedDecisions.push(decision);
-              run.moved++;
-              run.moves.push({
-                id: unit.id,
-                name: unit.name,
-                kind: unit.kind,
-                from: unit.workspaceId,
-                to: toWorkspaceId,
-                score: decision.score,
-                currentScore: decision.currentScore,
-              });
-            } catch (error) {
-              // A native event listener can throw after the mutation succeeded.
-              if (workspaceUnitIsAtTarget(win, unit, toWorkspaceId)) {
+        if (ready.length > 0) {
+          const animationEntries = buildWorkspaceAnimationEntries(ready, originalSpacesById);
+
+          await animateSidebarChanges(win, () => {
+            for (const decision of ready) {
+              if (signal.aborted) break;
+              const { unit, toWorkspaceId } = decision;
+              try {
+                moveWorkspaceUnit(win, unit, toWorkspaceId);
                 movedDecisions.push(decision);
                 run.moved++;
                 run.moves.push({
@@ -184,23 +200,33 @@ export const organizeWorkspaces = (win = globalThis.window) => withSortSession("
                   score: decision.score,
                   currentScore: decision.currentScore,
                 });
-              } else {
-                retryQueue.push({ decision, firstError: error });
+              } catch (error) {
+                // A native event listener can throw after the mutation succeeded.
+                if (workspaceUnitIsAtTarget(win, unit, toWorkspaceId)) {
+                  movedDecisions.push(decision);
+                  run.moved++;
+                  run.moves.push({
+                    id: unit.id,
+                    name: unit.name,
+                    kind: unit.kind,
+                    from: unit.workspaceId,
+                    to: toWorkspaceId,
+                    score: decision.score,
+                    currentScore: decision.currentScore,
+                  });
+                } else {
+                  retryQueue.push({ decision, firstError: error });
+                }
               }
             }
-          }
-          win.gBrowser.tabContainer._invalidateCachedTabs?.();
-          win.gZenWorkspaces.updateTabsContainers?.();
-          void win.gBrowser.tabs.length;
-        }, {
-          entries: ready.map(({ unit, toWorkspaceId }) => ({
-            node: unit._node,
-            label: unit.name,
-            fromWorkspaceId: unit.workspaceId,
-            toWorkspaceId,
-          })),
-          signal,
-        });
+            win.gBrowser.tabContainer._invalidateCachedTabs?.();
+            win.gZenWorkspaces.updateTabsContainers?.();
+            void win.gBrowser.tabs.length;
+          }, {
+            entries: animationEntries,
+            signal,
+          });
+        }
 
         // Retry failed moves outside the animation callback.
         if (retryQueue.length > 0 && !signal.aborted) {
@@ -257,11 +283,20 @@ export const organizeWorkspaces = (win = globalThis.window) => withSortSession("
         }
 
         if (!signal.aborted && !userChangedFocus && selected?.isConnected && !selected.closing) {
-          const target = selected.getAttribute("zen-workspace-id");
-          if (target && target !== win.gZenWorkspaces.activeWorkspace) {
-            await win.gZenWorkspaces.changeWorkspaceWithID(target);
+          try {
+            const target = selected.getAttribute("zen-workspace-id");
+            if (target && target !== win.gZenWorkspaces.activeWorkspace) {
+              if (win.gZenWorkspaces.lastSelectedWorkspaceTabs) {
+                win.gZenWorkspaces.lastSelectedWorkspaceTabs[target] = selected;
+              }
+              await win.gZenWorkspaces.changeWorkspaceWithID(target);
+            }
+            win.gBrowser.selectedTab = selected;
+          } catch (focusError) {
+            recordDebugEvent("SPACE-FOCUS", "Aktiver Tab konnte nach Space-Wechsel nicht fokussiert werden", {
+              message: focusError?.message || String(focusError),
+            });
           }
-          win.gBrowser.selectedTab = selected;
         }
 
         // Wait one rAF settle tick while mutating=true so deferred Zen focus events
