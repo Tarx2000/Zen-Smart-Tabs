@@ -6,13 +6,17 @@ import { resolve } from "node:path";
 import {
   ATTR_COLLAPSING,
   ATTR_DRAG_COLLAPSE,
+  ATTR_DRAGGING_FOLDER,
   ATTR_FOLDER_ACTIVE,
   ATTR_FOLDER_LOOK,
   ATTR_HAS_SELECTED,
+  ATTR_ZIA_THEME,
   animateFolderToggle,
+  detectZiaTheme,
   setupFolderEngine,
   teardownFolderEngine,
 } from "../modules/folder-engine.mjs";
+import { SETTLE_EASE } from "../modules/sort-motion.mjs";
 
 // ─── Minimal DOM & WAAPI Test Harness ────────────────────────────────────────
 
@@ -957,6 +961,351 @@ test("double-click on folder header is suppressed (no inline rename), while Righ
     input.dispatchEvent({ ...createMockEvent("keydown", input), key: "Enter" });
     assert.equal(group.label, "Deep Work");
     assert.equal(docEl.hasAttribute("data-zao-renaming-folder"), false);
+  } finally {
+    teardownFolderEngine(win);
+  }
+});
+
+// ─── 8. Zia Zero-Clash, Sibling Transition Safety & CSS Brace Balance ───────
+
+const checkCssBracesBalanced = (cssText) => {
+  let depth = 0;
+  let inComment = false;
+  let quote = null;
+  for (let i = 0; i < cssText.length; i++) {
+    const ch = cssText[i];
+    const next = cssText[i + 1];
+    if (inComment) {
+      if (ch === "*" && next === "/") {
+        inComment = false;
+        i += 1;
+      }
+      continue;
+    }
+    if (quote) {
+      if (ch === "\\") {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      inComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "{") depth += 1;
+    else if (ch === "}") {
+      depth -= 1;
+      if (depth < 0) return false;
+    }
+  }
+  return depth === 0 && !inComment && !quote;
+};
+
+test("CSS stylesheets have balanced braces, zero transition:all, Zia isolation guards, and sibling transform safety", () => {
+  const root = process.cwd();
+  const folderCss = readFileSync(resolve(root, "styles/folder-engine.css"), "utf8");
+  const libraryCss = readFileSync(resolve(root, "styles/folder-library.css"), "utf8");
+  const userChrome = readFileSync(resolve(root, "userChrome.css"), "utf8");
+
+  for (const [name, css] of [
+    ["styles/folder-engine.css", folderCss],
+    ["styles/folder-library.css", libraryCss],
+    ["userChrome.css", userChrome],
+  ]) {
+    assert.equal(checkCssBracesBalanced(css), true, `${name} must have balanced CSS braces`);
+    assert.equal(/\btransition\s*:\s*all\b/i.test(css), false, `${name} must never use transition: all`);
+  }
+
+  // Zia isolation: standalone ::before surface/glow/hover/active/drag rules must yield when data-zao-zia="true"
+  const stateBlockStart = folderCss.indexOf("/* Standalone (non-Zia) state-ordered luminous Zen surfaces");
+  const stateBlockEnd = folderCss.indexOf("/* ---- Nested subfolder visual indentation ---- */");
+  assert.ok(stateBlockStart > 0 && stateBlockEnd > stateBlockStart, "standalone state block must exist");
+  const stateBlock = folderCss.slice(stateBlockStart, stateBlockEnd);
+  const stateSelectors = stateBlock
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith("/*") && !l.startsWith("*") && l.endsWith("{"));
+  assert.ok(stateSelectors.length >= 8, "expected standalone state ::before rules");
+  for (const sel of stateSelectors) {
+    assert.ok(
+      sel.includes(':where(:root:not([data-zao-zia="true"]))'),
+      `Zia clash guard missing on standalone surface rule: ${sel}`,
+    );
+  }
+
+  // Base ::before stays completely transparent with box-shadow: none under Zia
+  assert.ok(
+    folderCss.includes("background-color: transparent !important;\n      box-shadow: none !important;"),
+    "base .tab-group-label-container::before must stay transparent with box-shadow: none under Zia",
+  );
+  // Standalone rest/open/drag tinted cards exist and preserve cohesive design
+  assert.ok(
+    folderCss.includes("--zao-folder-surface-rest:") &&
+      folderCss.includes("--zao-folder-surface-open:") &&
+      folderCss.includes("--zao-folder-surface-drag:") &&
+      folderCss.includes("--zao-folder-glow-rest:") &&
+      folderCss.includes("--zao-folder-glow-drag:"),
+    "standalone folder cards must define cohesive rest/open/drag tinted surface and glow tokens",
+  );
+  // Header scale transition must yield during drag/sibling-shift and under Zia
+  assert.ok(
+    folderCss.includes(
+      ':where(:root:not([data-zao-zia="true"]) #tabbrowser-tabs:not([movingtab])) &:where(:not([data-zao-drag-shift="true"]))',
+    ),
+    ".tab-group-label-container transition: scale must not fight sibling transform sliding or Zia",
+  );
+  // Label must not apply an unconditional mask-image that could fade Zia's chevron
+  assert.ok(
+    folderCss.includes("mask-image: none !important;"),
+    "folder label must use mask-image: none so Zia chevrons and short labels never fade",
+  );
+  // Tab-count badge is gated away from Zia so resting Zia folders keep clean chevron layout
+  assert.ok(
+    folderCss.includes(':root[data-zao-folder-tab-count="true"][zen-sidebar-expanded="true"]:not([data-zao-zia="true"])'),
+    ".zao-folder-tab-count must yield to Zia's chevron card layout",
+  );
+  // userChrome drag-image and dragover rules must yield under Zia
+  assert.ok(
+    userChrome.includes(':where(:root:not([data-zao-zia="true"])) tab-group:not([split-view-group]):not([atg-folder-look])[drag-image]'),
+    "userChrome.css drag-image styling must yield under Zia",
+  );
+  assert.ok(
+    userChrome.includes(':where(:root:not([data-zao-zia="true"])) :not(tab-group) > .tab-group-label-container[drag-image]'),
+    "userChrome.css detached drag-image styling must yield under Zia",
+  );
+  assert.ok(
+    userChrome.includes(':where(:root:not([data-zao-zia="true"])) tab-group:not([split-view-group]):not([is-zen-folder]):not([atg-folder-look]) > .tab-group-label-container.zen-drop-target[dragover]'),
+    "userChrome.css dragover outline must yield under Zia",
+  );
+  // Library shadow-DOM folder cards also have tinted rest surface
+  assert.ok(
+    libraryCss.includes("color-mix(in srgb, var(--atg-folder-tint) 9%, rgba(255, 255, 255, 0.34))"),
+    "styles/folder-library.css must give resting Library folders a cohesive tinted card surface",
+  );
+});
+
+test("detectZiaTheme & setupFolderEngine set proper boolean 'true' root attrs and detect Zia lazily after atg-folder-look", () => {
+  const docEl = createMockElement("window");
+  const tabContainer = createMockElement("tabs", { id: "tabbrowser-tabs" });
+  const { group } = createFolderFixture({ tabCount: 2 });
+  group.removeAttribute(ATTR_FOLDER_LOOK);
+  tabContainer.appendChild(group);
+
+  const mockDoc = {
+    documentElement: docEl,
+    body: tabContainer,
+    createElement: (tag) => createMockElement(tag),
+    createElementNS: (_ns, tag) => createMockElement(tag),
+    getElementById: () => null,
+    querySelector: (sel) => tabContainer.querySelector(sel),
+  };
+
+  class FakeMutationObserver {
+    observe() {}
+    disconnect() {}
+  }
+
+  // Case 1: Zia styles `--zia-folder-wash` ONLY once `atg-folder-look="true"` is set on tab-group
+  const ziaWin = {
+    closed: false,
+    document: mockDoc,
+    gBrowser: { tabContainer },
+    MutationObserver: FakeMutationObserver,
+    getComputedStyle: (el) => ({
+      getPropertyValue: (prop) =>
+        el === group && el.getAttribute(ATTR_FOLDER_LOOK) === "true" && prop === "--zia-folder-wash"
+          ? "rgba(255, 192, 203, 0.14)"
+          : "",
+    }),
+    setTimeout,
+    clearTimeout,
+  };
+
+  assert.equal(detectZiaTheme(ziaWin, group), false, "before atg-folder-look, Zia wash is not yet matched");
+  setupFolderEngine(ziaWin);
+  try {
+    assert.equal(docEl.getAttribute("data-zao-folder-engine"), "true", "root engine attr must be literal 'true'");
+    assert.equal(docEl.getAttribute("data-zao-folder-tab-count"), "true", "root tab-count attr must be literal 'true' (not empty string)");
+    assert.equal(docEl.getAttribute(ATTR_ZIA_THEME), "true", "Zia must be detected once atg-folder-look is applied");
+  } finally {
+    teardownFolderEngine(ziaWin);
+  }
+  assert.equal(docEl.hasAttribute(ATTR_ZIA_THEME), false, "teardown must remove data-zao-zia");
+  assert.equal(docEl.hasAttribute("data-zao-folder-tab-count"), false, "teardown must remove data-zao-folder-tab-count");
+
+  // Case 2: Standalone Zen (no Zia CSS custom properties)
+  const standaloneDocEl = createMockElement("window");
+  const standaloneContainer = createMockElement("tabs", { id: "tabbrowser-tabs" });
+  const standaloneGroup = createFolderFixture({ tabCount: 2 }).group;
+  standaloneContainer.appendChild(standaloneGroup);
+  const standaloneWin = {
+    closed: false,
+    document: {
+      documentElement: standaloneDocEl,
+      body: standaloneContainer,
+      createElement: (tag) => createMockElement(tag),
+      createElementNS: (_ns, tag) => createMockElement(tag),
+      getElementById: () => null,
+      querySelector: (sel) => standaloneContainer.querySelector(sel),
+    },
+    gBrowser: { tabContainer: standaloneContainer },
+    MutationObserver: FakeMutationObserver,
+    getComputedStyle: () => ({ getPropertyValue: () => "" }),
+    setTimeout,
+    clearTimeout,
+  };
+  setupFolderEngine(standaloneWin);
+  try {
+    assert.equal(standaloneDocEl.getAttribute("data-zao-folder-engine"), "true");
+    assert.equal(standaloneDocEl.getAttribute("data-zao-folder-tab-count"), "true");
+    assert.equal(standaloneDocEl.hasAttribute(ATTR_ZIA_THEME), false, "standalone Zen must not set data-zao-zia");
+  } finally {
+    teardownFolderEngine(standaloneWin);
+  }
+});
+
+test("post-drag-collapse re-expand unfolds from 0px even with active tab, respects ATTR_DRAGGING_FOLDER, and clears ATTR_COLLAPSING before WAAPI cancel", async () => {
+  // 1. ATTR_DRAGGING_FOLDER blocks phantom toggle animations
+  const dragFixture = createFolderFixture({ tabCount: 3 });
+  dragFixture.group.setAttribute(ATTR_DRAGGING_FOLDER, "true");
+  animateFolderToggle({ closed: false, setTimeout, clearTimeout }, dragFixture.group, false);
+  assert.equal(dragFixture.container._animations.length, 0, "must not launch toggle WAAPI while dragging folder");
+
+  // 2. Post-drag-collapse expand with active tab unfolds smoothly from 0px -> 108px (no 36px frame-0 pop)
+  const docEl = createMockElement("window");
+  const tabContainer = createMockElement("tabs", { id: "tabbrowser-tabs" });
+  const { group, container, tabs } = createFolderFixture({ tabCount: 3, activeIndex: 0 });
+  tabs[0].removeAttribute(ATTR_FOLDER_ACTIVE);
+  tabContainer.appendChild(group);
+
+  let observerCb = null;
+  class CapturingMutationObserver {
+    constructor(cb) { observerCb = cb; }
+    observe() {}
+    disconnect() {}
+  }
+
+  const win = {
+    closed: false,
+    document: {
+      documentElement: docEl,
+      body: tabContainer,
+      createElement: (tag) => createMockElement(tag),
+      createElementNS: (_ns, tag) => createMockElement(tag),
+      getElementById: () => null,
+      querySelector: (sel) => tabContainer.querySelector(sel),
+    },
+    gBrowser: { tabContainer },
+    MutationObserver: CapturingMutationObserver,
+    getComputedStyle: () => ({
+      display: "flex",
+      marginTop: "0px",
+      marginBottom: "0px",
+      paddingTop: "0px",
+      paddingBottom: "0px",
+      getPropertyValue: (p) => (p === "--zia-spring" ? "linear(0, 1.03, 1)" : ""),
+    }),
+    setTimeout,
+    clearTimeout,
+  };
+
+  setupFolderEngine(win);
+  try {
+    // Drag-collapse the expanded folder (which holds active tab 0)
+    group.setAttribute(ATTR_DRAG_COLLAPSE, "true");
+    group.setAttribute("collapsed", "");
+    observerCb([
+      { type: "attributes", attributeName: ATTR_DRAG_COLLAPSE, target: group },
+      { type: "attributes", attributeName: "collapsed", target: group },
+    ]);
+    assert.equal(container._animations.length, 0);
+
+    // Out-of-order post-drop recovery: collapsed removed FIRST, then ATTR_DRAG_COLLAPSE removed
+    group.removeAttribute("collapsed");
+    observerCb([{ type: "attributes", attributeName: "collapsed", target: group }]);
+    assert.equal(container._animations.length, 0, "still drag-collapsed until ATTR_DRAG_COLLAPSE clears");
+
+    group.removeAttribute(ATTR_DRAG_COLLAPSE);
+    observerCb([{ type: "attributes", attributeName: ATTR_DRAG_COLLAPSE, target: group }]);
+    assert.equal(container._animations.length, 1, "removing ATTR_DRAG_COLLAPSE after collapsed must still run open WAAPI");
+    assert.deepEqual(
+      container._animations[0].keyframes,
+      [{ height: "0px" }, { height: "108px" }],
+      "post-drag-collapse expand must unfold from 0px (not jump to 36px activeHeight)",
+    );
+    assert.equal(
+      container._animations[0].options.easing,
+      "linear(0, 1.03, 1)",
+      "expand must preserve Zia spring easing",
+    );
+
+    container._animations[0].finishNow();
+    for (const t of tabs) for (const a of t._animations) a.finishNow();
+    await new Promise((r) => setTimeout(r, 0));
+
+    // Normal collapse uses overshoot-free SETTLE_EASE and removes ATTR_COLLAPSING BEFORE cancelling WAAPI
+    group.setAttribute("collapsed", "");
+    observerCb([{ type: "attributes", attributeName: "collapsed", target: group }]);
+    const closeAnim = container._animations[1];
+    assert.ok(closeAnim);
+    assert.equal(closeAnim.options.easing, SETTLE_EASE, "collapse must use overshoot-free SETTLE_EASE");
+
+    let collapsingAttrAtCancel = "unset";
+    const origCancel = closeAnim.cancel.bind(closeAnim);
+    closeAnim.cancel = function () {
+      collapsingAttrAtCancel = group.hasAttribute(ATTR_COLLAPSING);
+      return origCancel();
+    };
+    closeAnim.finishNow();
+    for (const t of tabs) for (const a of t._animations) a.finishNow();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(
+      collapsingAttrAtCancel,
+      false,
+      "ATTR_COLLAPSING must be removed BEFORE cancelling fill:'forwards' WAAPI to prevent 1-frame flash",
+    );
+
+    // Order-independent recovery when ATTR_DRAGGING_FOLDER clears AFTER ATTR_DRAG_COLLAPSE & collapsed
+    group.removeAttribute("collapsed");
+    observerCb([{ type: "attributes", attributeName: "collapsed", target: group }]);
+    container._animations[2].finishNow();
+    for (const t of tabs) for (const a of t._animations) a.finishNow();
+    await new Promise((r) => setTimeout(r, 0));
+
+    group.setAttribute(ATTR_DRAG_COLLAPSE, "true");
+    group.setAttribute("collapsed", "");
+    group.setAttribute(ATTR_DRAGGING_FOLDER, "true");
+    observerCb([
+      { type: "attributes", attributeName: ATTR_DRAG_COLLAPSE, target: group },
+      { type: "attributes", attributeName: "collapsed", target: group },
+      { type: "attributes", attributeName: ATTR_DRAGGING_FOLDER, target: group },
+    ]);
+    assert.equal(container._animations.length, 3);
+
+    // Clear ATTR_DRAG_COLLAPSE and collapsed while ATTR_DRAGGING_FOLDER is still active
+    group.removeAttribute(ATTR_DRAG_COLLAPSE);
+    group.removeAttribute("collapsed");
+    observerCb([
+      { type: "attributes", attributeName: ATTR_DRAG_COLLAPSE, target: group },
+      { type: "attributes", attributeName: "collapsed", target: group },
+    ]);
+    assert.equal(container._animations.length, 3, "must wait until ATTR_DRAGGING_FOLDER clears");
+
+    // Once ATTR_DRAGGING_FOLDER clears, smooth open WAAPI launches from 0px -> 108px
+    group.removeAttribute(ATTR_DRAGGING_FOLDER);
+    observerCb([{ type: "attributes", attributeName: ATTR_DRAGGING_FOLDER, target: group }]);
+    assert.equal(container._animations.length, 4, "removing ATTR_DRAGGING_FOLDER must trigger deferred post-drop open WAAPI");
+    assert.deepEqual(container._animations[3].keyframes, [{ height: "0px" }, { height: "108px" }]);
+    container._animations[3].finishNow();
+    for (const t of tabs) for (const a of t._animations) a.finishNow();
+    await new Promise((r) => setTimeout(r, 0));
   } finally {
     teardownFolderEngine(win);
   }

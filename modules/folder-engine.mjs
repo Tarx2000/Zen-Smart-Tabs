@@ -46,9 +46,12 @@ export const ATTR_TAB_COUNT = "data-zao-tab-count";
 export const ATTR_FOLDER_EMOJI = "data-zao-folder-emoji";
 export const ATTR_COLLAPSING = "data-zao-collapsing";
 export const ATTR_DRAG_COLLAPSE = "data-zao-drag-collapse";
+export const ATTR_DRAGGING_FOLDER = "data-zao-dragging-folder";
 export const ATTR_HAS_SELECTED = "data-zao-has-selected";
+export const ATTR_ZIA_THEME = "data-zao-zia";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
+const ZIA_CSS_PROPS = ["--zia-folder-wash", "--zia-folder-swatch", "--zia-spring"];
 const FOLDER_EMOJIS_KEY = "zen-tab-sorting-folder-emojis-v1";
 const FOLDER_COLORS_KEY = "zen-tab-sorting-folder-colors-v1";
 const CONTEXT_MENU_ID = "zao-folder-context-menu";
@@ -58,6 +61,40 @@ const COLLAPSED_GROUP_SELECTOR = "tab-group[collapsed]:not([split-view-group])";
 const WINDOW_ENGINE_STATE = new WeakMap();
 const ACTIVE_TOGGLE_ANIMS = new WeakMap();
 const LAST_COLLAPSED_STATE = new WeakMap();
+const WAS_DRAG_COLLAPSED = new WeakSet();
+
+const setBoolAttr = (el, name, enabled) => {
+  if (!el) return;
+  if (enabled) {
+    if (el.getAttribute?.(name) !== "true") el.setAttribute?.(name, "true");
+  } else if (el.hasAttribute?.(name)) {
+    el.removeAttribute?.(name);
+  }
+};
+
+/**
+ * Detect whether the Zia theme mod (e.g. Zia v2.118.0) is active in `win` so
+ * standalone Folder Engine card surfaces/glows yield cleanly with zero double
+ * borders, inner hover pills, or drag design shifts.
+ */
+export const detectZiaTheme = (win = globalThis.window, probeGroup = null) => {
+  if (probeGroup?.hasAttribute?.("data-zao-zia-strength")) return true;
+  if (!win || typeof win.getComputedStyle !== "function") return false;
+  const targets = [];
+  if (probeGroup?.isConnected) targets.push(probeGroup);
+  const docEl = win.document?.documentElement;
+  if (docEl) targets.push(docEl);
+  for (const el of targets) {
+    try {
+      const cs = win.getComputedStyle(el);
+      if (!cs || typeof cs.getPropertyValue !== "function") continue;
+      for (const prop of ZIA_CSS_PROPS) {
+        if (cs.getPropertyValue(prop)?.trim()) return true;
+      }
+    } catch {}
+  }
+  return false;
+};
 
 /**
  * Crisp built-in Zen-compatible folder SVG matching Zen's `.back`/`.front`/
@@ -512,6 +549,9 @@ export const animateFolderToggle = (win, group, collapsed) => {
   // Cooperate immediately with @folder-drag's auto-collapse contract: cancel
   // any in-flight toggle animation, clear ATTR_COLLAPSING and inline height/overflow,
   // and skip the slow close WAAPI so drag geometry measures compactly right away.
+  if (group?.hasAttribute?.(ATTR_DRAG_COLLAPSE)) {
+    WAS_DRAG_COLLAPSED.add(group);
+  }
   if (
     !group?.isConnected ||
     win?.closed ||
@@ -519,8 +559,12 @@ export const animateFolderToggle = (win, group, collapsed) => {
     group.hasAttribute?.("split-view-group") ||
     group.hasAttribute?.("drag-image") ||
     group.hasAttribute?.(ATTR_DRAG_COLLAPSE) ||
+    group.hasAttribute?.(ATTR_DRAGGING_FOLDER) ||
     isGroupVisuallyHidden(group)
   ) {
+    if (group && !group.hasAttribute?.(ATTR_DRAG_COLLAPSE) && !group.hasAttribute?.(ATTR_DRAGGING_FOLDER)) {
+      WAS_DRAG_COLLAPSED.delete(group);
+    }
     cancelActiveToggleAnimation(group);
     clearContainerAnimStyles(container);
     group?.removeAttribute?.(ATTR_COLLAPSING);
@@ -547,6 +591,8 @@ export const animateFolderToggle = (win, group, collapsed) => {
 
   const hadActiveAnim = ACTIVE_TOGGLE_ANIMS.has(group);
   const reducedMotion = prefersReducedMotion(win);
+  const fromDragCollapse = !collapsed && WAS_DRAG_COLLAPSED.has(group);
+  WAS_DRAG_COLLAPSED.delete(group);
 
   // When interrupting an in-flight expand with a collapse, `[collapsed]` is
   // already set on `group`. Mark ATTR_COLLAPSING *before* any layout/style read
@@ -595,7 +641,9 @@ export const animateFolderToggle = (win, group, collapsed) => {
   }
 
   const animatedSet = new Set(childItems);
-  const easing = resolveFolderEasing(win, group);
+  // Keep spring easing for the open animation users love; use overshoot-free
+  // SETTLE_EASE on collapse so height never clamps flat at 0px mid-tail.
+  const easing = collapsed ? SETTLE_EASE : resolveFolderEasing(win, group);
   const baseDuration = collapsed ? 215 : 245;
   let duration = baseDuration;
   let interruptionRatio = 1;
@@ -612,12 +660,14 @@ export const animateFolderToggle = (win, group, collapsed) => {
       clearTimer(safetyTimer);
       safetyTimer = null;
     }
+    // Release ATTR_COLLAPSING BEFORE cancelling fill:"forwards" WAAPI so CSS
+    // `display: none !important` is already active with zero 1-frame end flash.
+    group.removeAttribute?.(ATTR_COLLAPSING);
     for (const a of anims) {
       try { a.cancel(); } catch {}
     }
     anims.length = 0;
     clearContainerAnimStyles(container);
-    group.removeAttribute?.(ATTR_COLLAPSING);
     if (ACTIVE_TOGGLE_ANIMS.get(group)?.cancel === cleanup) {
       ACTIVE_TOGGLE_ANIMS.delete(group);
     }
@@ -689,15 +739,18 @@ export const animateFolderToggle = (win, group, collapsed) => {
       group.removeAttribute?.(ATTR_COLLAPSING);
       const targetHeight = Math.max(0, Math.round(container.scrollHeight || 0));
       const activeHeight = Math.min(targetHeight, measureActiveRemainderHeight(win, container, animatedSet));
+      // Coming straight out of drag-collapse (container was hidden at 0px),
+      // unfold smoothly from 0px instead of popping to activeHeight on frame 0.
+      const baselineHeight = fromDragCollapse ? 0 : activeHeight;
 
       const startHeight =
-        inFlightHeight !== null && inFlightHeight > activeHeight && inFlightHeight < targetHeight
+        inFlightHeight !== null && inFlightHeight > baselineHeight && inFlightHeight < targetHeight
           ? inFlightHeight
-          : activeHeight;
+          : baselineHeight;
 
       if (targetHeight > startHeight) {
-        if (startHeight > activeHeight && targetHeight > activeHeight) {
-          interruptionRatio = (targetHeight - startHeight) / (targetHeight - activeHeight);
+        if (startHeight > baselineHeight && targetHeight > baselineHeight) {
+          interruptionRatio = (targetHeight - startHeight) / (targetHeight - baselineHeight);
           duration = Math.max(115, Math.round(baseDuration * interruptionRatio));
         }
         container.style.overflowY = "clip";
@@ -901,6 +954,8 @@ export const setupFolderEngine = (win = globalThis.window) => {
     contextMenu: null,
     activeContextGroup: null,
     prefObserver: null,
+    ziaDetected: false,
+    ziaProbedGroup: false,
     savedEmojis: {},
     savedColors: {},
   };
@@ -982,17 +1037,22 @@ export const setupFolderEngine = (win = globalThis.window) => {
     if (!isPlainTabGroup(group)) return;
     const collapsed = group.hasAttribute?.("collapsed");
     const hasSelected = Boolean(group.querySelector?.("tab[selected]"));
-    if (hasSelected) group.setAttribute?.(ATTR_HAS_SELECTED, "true");
-    else group.removeAttribute?.(ATTR_HAS_SELECTED);
+    setBoolAttr(group, ATTR_HAS_SELECTED, hasSelected);
 
     const svg = group.querySelector?.(":scope > .tab-group-label-container > .tab-group-folder-icon > svg");
     if (!svg) return;
-    svg.setAttribute("state", collapsed ? "close" : "open");
+    const nextState = collapsed ? "close" : "open";
+    if (svg.getAttribute?.("state") !== nextState) {
+      svg.setAttribute("state", nextState);
+    }
     const hasActive =
       collapsed &&
       !group.hasAttribute?.(ATTR_DRAG_COLLAPSE) &&
       (hasSelected || Boolean(group.querySelector?.(`tab[${ATTR_FOLDER_ACTIVE}]`)));
-    svg.setAttribute("active", hasActive ? "true" : "false");
+    const nextActive = hasActive ? "true" : "false";
+    if (svg.getAttribute?.("active") !== nextActive) {
+      svg.setAttribute("active", nextActive);
+    }
   };
 
   const updateGroupStateWithAncestors = (el) => {
@@ -1059,7 +1119,12 @@ export const setupFolderEngine = (win = globalThis.window) => {
       }
     }
 
-    group.setAttribute(ATTR_FOLDER_LOOK, "true");
+    if (group.getAttribute?.(ATTR_FOLDER_LOOK) !== "true") {
+      group.setAttribute(ATTR_FOLDER_LOOK, "true");
+    }
+    if (!state.ziaDetected && !state.ziaProbedGroup) {
+      syncZiaTheme(group);
+    }
     if (!LAST_COLLAPSED_STATE.has(group)) {
       LAST_COLLAPSED_STATE.set(group, Boolean(group.hasAttribute?.("collapsed")));
     }
@@ -1100,7 +1165,7 @@ export const setupFolderEngine = (win = globalThis.window) => {
     }
   };
 
-  const onGroupCollapsedChanged = (group) => {
+  const onGroupCollapsedChanged = (group, { forceAnimate = false } = {}) => {
     const collapsed = Boolean(group.hasAttribute?.("collapsed"));
     const prevCollapsed = LAST_COLLAPSED_STATE.get(group);
     LAST_COLLAPSED_STATE.set(group, collapsed);
@@ -1108,6 +1173,7 @@ export const setupFolderEngine = (win = globalThis.window) => {
     // Drag-collapse contract: cancel in-flight toggle animation immediately and
     // skip slow close WAAPI + active-tab reveal so compact geometry is instant.
     if (group.hasAttribute?.(ATTR_DRAG_COLLAPSE)) {
+      WAS_DRAG_COLLAPSED.add(group);
       cancelActiveToggleAnimation(group);
       updateGroupStateWithAncestors(group);
       return;
@@ -1125,7 +1191,7 @@ export const setupFolderEngine = (win = globalThis.window) => {
     updateGroupStateWithAncestors(group);
 
     // Ignore redundant attribute re-writes that did not change collapsed state.
-    if (prevCollapsed !== undefined && prevCollapsed === collapsed) return;
+    if (!forceAnimate && prevCollapsed !== undefined && prevCollapsed === collapsed) return;
     animateFolderToggle(win, group, collapsed);
   };
 
@@ -1501,11 +1567,31 @@ export const setupFolderEngine = (win = globalThis.window) => {
         holder.className = "tab-group-folder-icon folder-icon";
         header.prepend(holder);
       }
-      if (!holder.querySelector?.("svg")) {
+      const existingSvg = holder.querySelector?.("svg");
+      if (!existingSvg) {
         const iconNode = createFolderIconNode();
         if (iconNode) holder.appendChild(iconNode);
+      } else if (existingSvg.hasAttribute?.("data-zao-fallback-icon") && getIconTemplate()) {
+        const upgraded = createFolderIconNode();
+        if (upgraded && !upgraded.hasAttribute?.("data-zao-fallback-icon")) {
+          try { existingSvg.remove?.(); } catch {}
+          holder.appendChild(upgraded);
+        }
       }
-      wrapper.setAttribute(ATTR_FOLDER_LOOK, "true");
+      const libGroup = header._libraryDropItem || wrapper._libraryDropItem || null;
+      const libGroupId = libGroup?.id || wrapper.getAttribute?.("data-group-id") || "";
+      const libEmoji = libGroup?.getAttribute?.(ATTR_FOLDER_EMOJI) || (libGroupId ? state.savedEmojis[libGroupId] : "") || "";
+      const libImage = holder.querySelector?.("svg .icon image");
+      if (libImage) {
+        const href = libEmoji ? emojiToSvgDataUrl(libEmoji) : "";
+        if ((libImage.getAttribute("href") || "") !== href) {
+          if (href) libImage.setAttribute("href", href);
+          else libImage.removeAttribute("href");
+        }
+      }
+      if (wrapper.getAttribute?.(ATTR_FOLDER_LOOK) !== "true") {
+        wrapper.setAttribute(ATTR_FOLDER_LOOK, "true");
+      }
       for (const row of wrapper.querySelectorAll?.(".library-workspace-item:not(.atg-tab-group)") || []) {
         row.classList.toggle(ATTR_FOLDER_ACTIVE, Boolean(row._libraryDropItem?.hasAttribute?.(ATTR_FOLDER_ACTIVE)));
       }
@@ -1562,11 +1648,25 @@ export const setupFolderEngine = (win = globalThis.window) => {
 
   // ── Start / Stop Engine ──
   const syncRootAttributes = () => {
-    doc.documentElement?.toggleAttribute?.("data-zao-folder-engine", state.running);
-    doc.documentElement?.toggleAttribute?.(
+    setBoolAttr(doc.documentElement, "data-zao-folder-engine", state.running);
+    setBoolAttr(
+      doc.documentElement,
       "data-zao-folder-tab-count",
       state.running && isFolderTabCountEnabled(),
     );
+    setBoolAttr(doc.documentElement, ATTR_ZIA_THEME, state.running && state.ziaDetected);
+  };
+
+  const syncZiaTheme = (probeGroup = null) => {
+    if (state.disposed || win.closed) return;
+    const detected = detectZiaTheme(win, probeGroup);
+    if (probeGroup?.isConnected && probeGroup.getAttribute?.(ATTR_FOLDER_LOOK) === "true") {
+      state.ziaProbedGroup = true;
+    }
+    if (detected !== state.ziaDetected) {
+      state.ziaDetected = detected;
+      syncRootAttributes();
+    }
   };
 
   const startEngine = () => {
@@ -1580,13 +1680,19 @@ export const setupFolderEngine = (win = globalThis.window) => {
 
     state.savedEmojis = readWindowMap(win, FOLDER_EMOJIS_KEY);
     state.savedColors = readWindowMap(win, FOLDER_COLORS_KEY);
+    state.ziaProbedGroup = false;
+    const container = win.gBrowser?.tabContainer;
+    const initialProbeGroup = container?.querySelector?.(NORMAL_GROUP_SELECTOR) || null;
+    state.ziaDetected = detectZiaTheme(win, initialProbeGroup);
+    if (initialProbeGroup?.isConnected && initialProbeGroup.getAttribute?.(ATTR_FOLDER_LOOK) === "true") {
+      state.ziaProbedGroup = true;
+    }
     syncRootAttributes();
 
     // Check immediately and once after load in case ATG initializes asynchronously.
     checkAtgConflict();
     state.conflictTimer = setTimer(checkAtgConflict, 1500);
 
-    const container = win.gBrowser?.tabContainer;
     if (!container) return;
 
     // Targeted MutationObserver ONLY on tabContainer for `collapsed` /
@@ -1599,7 +1705,11 @@ export const setupFolderEngine = (win = globalThis.window) => {
       for (const m of mutations) {
         if (m.type === "attributes" && m.attributeName === "collapsed" && isPlainTabGroup(m.target)) {
           collapsedGroups.add(m.target);
-        } else if (m.type === "attributes" && m.attributeName === ATTR_DRAG_COLLAPSE && isPlainTabGroup(m.target)) {
+        } else if (
+          m.type === "attributes" &&
+          (m.attributeName === ATTR_DRAG_COLLAPSE || m.attributeName === ATTR_DRAGGING_FOLDER) &&
+          isPlainTabGroup(m.target)
+        ) {
           dragCollapseGroups.add(m.target);
         } else if (m.type === "childList") {
           const targetGroup = isPlainTabGroup(m.target)
@@ -1633,10 +1743,26 @@ export const setupFolderEngine = (win = globalThis.window) => {
       }
       for (const group of dragCollapseGroups) {
         if (group.hasAttribute?.(ATTR_DRAG_COLLAPSE)) {
+          WAS_DRAG_COLLAPSED.add(group);
           cancelActiveToggleAnimation(group);
-        }
-        if (!collapsedGroups.has(group)) {
-          updateGroupStateWithAncestors(group);
+          LAST_COLLAPSED_STATE.set(group, Boolean(group.hasAttribute?.("collapsed")));
+          if (!collapsedGroups.has(group)) {
+            updateGroupStateWithAncestors(group);
+          }
+        } else if (group.hasAttribute?.(ATTR_DRAGGING_FOLDER)) {
+          cancelActiveToggleAnimation(group);
+          if (!collapsedGroups.has(group)) {
+            updateGroupStateWithAncestors(group);
+          }
+        } else if (!collapsedGroups.has(group)) {
+          const collapsed = Boolean(group.hasAttribute?.("collapsed"));
+          if (!collapsed && WAS_DRAG_COLLAPSED.has(group)) {
+            onGroupCollapsedChanged(group, { forceAnimate: true });
+          } else {
+            WAS_DRAG_COLLAPSED.delete(group);
+            if (collapsed) markSelectedTabsInGroup(group);
+            updateGroupStateWithAncestors(group);
+          }
         }
       }
       for (const group of collapsedGroups) {
@@ -1651,7 +1777,7 @@ export const setupFolderEngine = (win = globalThis.window) => {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ["collapsed", ATTR_DRAG_COLLAPSE],
+      attributeFilter: ["collapsed", ATTR_DRAG_COLLAPSE, ATTR_DRAGGING_FOLDER],
     });
 
     // Active tab tracking inside collapsed folders
@@ -1755,6 +1881,8 @@ export const setupFolderEngine = (win = globalThis.window) => {
   const stopEngine = () => {
     if (!state.running) return;
     state.running = false;
+    state.ziaDetected = false;
+    state.ziaProbedGroup = false;
     syncRootAttributes();
 
     if (state.conflictTimer != null) {
@@ -1808,6 +1936,7 @@ export const setupFolderEngine = (win = globalThis.window) => {
       for (const el of root.querySelectorAll?.(`[${ATTR_FOLDER_LOOK}]`) || []) {
         cancelActiveToggleAnimation(el);
         LAST_COLLAPSED_STATE.delete(el);
+        WAS_DRAG_COLLAPSED.delete(el);
         el.removeAttribute(ATTR_FOLDER_LOOK);
         el.removeAttribute(ATTR_TAB_COUNT);
         el.removeAttribute(ATTR_COLLAPSING);
@@ -1876,5 +2005,6 @@ export const teardownFolderEngine = (win = globalThis.window) => {
 
   try { win.document?.documentElement?.removeAttribute?.("data-zao-folder-engine"); } catch {}
   try { win.document?.documentElement?.removeAttribute?.("data-zao-folder-tab-count"); } catch {}
+  try { win.document?.documentElement?.removeAttribute?.(ATTR_ZIA_THEME); } catch {}
   try { delete win._zaoFolderEngine; } catch {}
 };
