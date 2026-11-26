@@ -360,23 +360,60 @@ export const unnestGroup = (
   }
 };
 
+const resolvePinnedTabContainer = (group, win) => {
+  const wsId = getGroupWorkspaceId(group, win);
+  const wsEl = wsId ? win?.gZenWorkspaces?.workspaceElement?.(wsId) : null;
+  return (
+    wsEl?.pinnedTabsContainer ||
+    win?.gZenWorkspaces?.pinnedTabsContainer ||
+    win?.gBrowser?.tabContainer?.pinnedTabsContainer ||
+    group?.closest?.(".zen-workspace-pinned-tabs-section") ||
+    null
+  );
+};
+
 /**
  * Relocate a folder (`tab-group` or `zen-folder`) directly before or after
- * `outerFolder` so drag-and-drop can never leave a folder nested inside another.
+ * `outerFolder` (same section), or back to its own valid root container when
+ * `crossSection` is true (pinned `zen-folder` vs unpinned `tab-group`), so
+ * drag-and-drop can never leave a folder nested inside another.
  */
 export const relocateFolderOutside = (
   folder,
   outerFolder,
-  { win = globalThis.window, before = false } = {},
+  { win = globalThis.window, before = false, crossSection = false, fallbackContainer = null } = {},
 ) => {
   try {
     if (!folder || !outerFolder || folder === outerFolder) return false;
     if (typeof folder.contains === "function" && folder.contains(outerFolder)) return false;
-    const targetParent = outerFolder.parentElement || resolveRootTabContainer(outerFolder, win);
+
+    const isPinnedFolder = Boolean(
+      folder.isZenFolder ||
+      (folder.localName || folder.tagName || "").toLowerCase() === "zen-folder" ||
+      folder.pinned,
+    );
+
+    let targetParent = null;
+    if (crossSection) {
+      const safeFallback =
+        fallbackContainer?.isConnected && !fallbackContainer.closest?.("tab-group, zen-folder")
+          ? fallbackContainer
+          : null;
+      targetParent =
+        safeFallback ||
+        (isPinnedFolder ? resolvePinnedTabContainer(folder, win) : resolveRootTabContainer(folder, win));
+    } else {
+      targetParent = outerFolder.parentElement || resolveRootTabContainer(outerFolder, win);
+    }
     if (!targetParent) return false;
 
     const move = () => {
-      if (before) {
+      if (crossSection) {
+        const anchor = isPinnedFolder
+          ? targetParent.querySelector?.(".pinned-tabs-container-separator") || null
+          : targetParent.querySelector?.("#tabbrowser-arrowscrollbox-periphery") || null;
+        targetParent.insertBefore(folder, anchor);
+      } else if (before) {
         if (typeof outerFolder.before === "function") {
           outerFolder.before(folder);
         } else {

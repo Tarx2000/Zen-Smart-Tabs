@@ -385,12 +385,15 @@ const makeFolder = (
     display,
     visibility: "visible",
     colorScheme: "dark",
+    color: "rgb(240, 244, 248)",
     getPropertyValue: (p) => {
       if (p === "--tab-group-color" || p === "--atg-folder-tint") return "rgb(59, 130, 246)";
       if (p === "--zen-folder-front-bgcolor") return "rgb(96, 165, 250)";
       if (p === "--zen-folder-behind-bgcolor") return "rgb(37, 99, 235)";
       if (p === "--zen-folder-stroke") return "rgb(219, 234, 254)";
       if (p === "--border-radius-medium") return "14px";
+      if (p === "--tab-text-color-selected") return "var(--tab-text-colorr)";
+      if (p === "--tab-box-shadow-selected") return "none";
       return "";
     },
   };
@@ -593,6 +596,9 @@ test("folder drag preview: visible active-glow floating preview, 1x1 transparent
     assert.equal(preview.style.getPropertyValue("opacity"), "1");
     assert.equal(preview.style.getPropertyValue("--zao-drag-accent"), "rgb(59, 130, 246)");
     assert.equal(preview.style.getPropertyValue("--zen-folder-front-bgcolor"), "rgb(96, 165, 250)");
+    assert.equal(preview.style.getPropertyValue("--zao-drag-color"), "rgb(240, 244, 248)");
+    assert.equal(preview.style.getPropertyValue("--tab-text-color-selected"), "", "Must not copy IACVT --tab-text-color-selected");
+    assert.equal(preview.style.getPropertyValue("--tab-box-shadow-selected"), "", "Must not copy --tab-box-shadow-selected: none");
     assert.equal(preview.querySelector(".zao-folder-drag-preview-label")?.textContent, "Work");
     assert.equal(preview.querySelector(".zao-folder-drag-preview-count")?.textContent, "4");
     const previewSvg = preview.querySelector(".zao-folder-drag-preview-icon")?.querySelector("svg");
@@ -604,6 +610,8 @@ test("folder drag preview: visible active-glow floating preview, 1x1 transparent
     assert.match(styleText, /\[data-zao-dragging-folder="true"\],\s*\[data-zao-dragging-folder="true"\]\s*>\s*\*\s*\{\s*visibility:\s*hidden\s*!important/);
     assert.match(styleText, /--tab-background-color-selected/);
     assert.match(styleText, /box-shadow:/);
+    assert.equal(styleText.includes("--tab-text-color-selected"), false, "CSS must avoid Zen's IACVT --tab-text-color-selected typo");
+    assert.equal(styleText.includes("--tab-box-shadow-selected"), false, "CSS must avoid --tab-box-shadow-selected: none in comma-separated box-shadow");
     assert.match(styleText, /--tab-dragover-transition/);
 
     const makeDragOver = (target, clientY) => ({
@@ -736,10 +744,34 @@ test("auto-collapse expanded folder (tab-group & zen-folder) on drag start, comp
     collapsed: false,
     tag: "zen-folder",
   });
+  const zenSibling = makeFolder(makeEl, {
+    id: "zen-sib",
+    label: "ZenSibling",
+    top: 0,
+    height: 108,
+    headerHeight: 36,
+    collapsed: false,
+    tag: "zen-folder",
+  });
+  const zenMid = makeFolder(makeEl, {
+    id: "zen-mid",
+    label: "ZenMid",
+    top: 108,
+    height: 36,
+    collapsed: true,
+    tag: "zen-folder",
+    display: "contents",
+  });
+
+  const pinnedStrip = makeEl("div");
+  pinnedStrip.classList.add("zen-workspace-pinned-tabs-section");
+  pinnedStrip.appendChild(zenSibling.group);
+  pinnedStrip.appendChild(zenMid.group);
+  pinnedStrip.appendChild(zenFolder.group);
 
   strip.appendChild(expanded.group);
   strip.appendChild(contentsSibling.group);
-  strip.appendChild(zenFolder.group);
+  ws.appendChild(pinnedStrip);
   ws.appendChild(strip);
   tabContainer.appendChild(ws);
   doc.body.appendChild(tabContainer);
@@ -806,8 +838,8 @@ test("auto-collapse expanded folder (tab-group & zen-folder) on drag start, comp
     // 3. Dragging down past display:contents sibling shifts siblings by compact -36px (NOT -108px!)
     doc.dispatchEvent({
       type: "dragover",
-      target: zenFolder.labelEl,
-      clientY: 90,
+      target: contentsSibling.labelEl,
+      clientY: 60,
       dataTransfer: { types: ["application/x-moz-tabbrowser-tab"], mozGetDataAt: () => expanded.labelEl },
     });
     assert.equal(contentsSibling.header.style.getPropertyValue("transform"), "translate3d(0, -36px, 0)");
@@ -846,28 +878,28 @@ test("auto-collapse expanded folder (tab-group & zen-folder) on drag start, comp
     assert.equal(zenFolder.group.collapsed, true);
     assert.equal(zenFolder.group.getAttribute(ATTR_DRAG_COLLAPSE), "true");
 
-    // Hovering top vs bottom half of expanded folder header under reduced motion
+    // Hovering top vs bottom half of same-section expanded zen-folder header under reduced motion
     doc.dispatchEvent({
       type: "dragover",
-      target: expanded.labelEl,
+      target: zenSibling.labelEl,
       clientY: 20,
       dataTransfer: { types: ["application/x-moz-tabbrowser-tab"], mozGetDataAt: () => zenFolder.labelEl },
     });
-    assert.equal(expanded.group.style.getPropertyValue("transform"), "");
-    assert.equal(contentsSibling.header.style.getPropertyValue("transform"), "translate3d(0, 36px, 0)");
+    assert.equal(zenSibling.group.style.getPropertyValue("transform"), "");
+    assert.equal(zenMid.header.style.getPropertyValue("transform"), "translate3d(0, 36px, 0)");
 
     doc.dispatchEvent({
       type: "dragover",
-      target: expanded.labelEl,
+      target: zenSibling.labelEl,
       clientY: 10,
       dataTransfer: { types: ["application/x-moz-tabbrowser-tab"], mozGetDataAt: () => zenFolder.labelEl },
     });
-    assert.equal(expanded.group.style.getPropertyValue("transform"), "translate3d(0, 36px, 0)");
-    assert.equal(expanded.group.hasAttribute("data-zao-drag-shift"), false);
+    assert.equal(zenSibling.group.style.getPropertyValue("transform"), "translate3d(0, 36px, 0)");
+    assert.equal(zenSibling.group.hasAttribute("data-zao-drag-shift"), false);
 
     // Teardown mid-drag cleanly removes transforms, dragging attr, drag-collapse attr, AND re-expands!
     teardownGroupDrag(win);
-    assert.equal(expanded.group.style.getPropertyValue("transform"), "");
+    assert.equal(zenSibling.group.style.getPropertyValue("transform"), "");
     assert.equal(zenFolder.group.hasAttribute("data-zao-dragging-folder"), false);
     assert.equal(zenFolder.group.hasAttribute(ATTR_DRAG_COLLAPSE), false);
     assert.equal(zenFolder.group.collapsed, false, "Teardown mid-drag re-expands auto-collapsed folder");
@@ -876,52 +908,71 @@ test("auto-collapse expanded folder (tab-group & zen-folder) on drag start, comp
   }
 });
 
-// ─── 4. Folder-into-Folder 100% IMPOSSIBLE across EVERY layer & target type ──
+// ─── 4. Folder-into-Folder 100% IMPOSSIBLE across EVERY layer, plus cross-section & shifted-gap guards ──
 
-test("folder-into-folder is 100% impossible across dragover, handle_dragover, handle_drop (pre & post), and folder-sync", () => {
+test("folder-into-folder is 100% impossible across dragover, handle_dragover, handle_drop (pre & post), cross-section pinned/unpinned, and folder-sync", () => {
   const { doc, makeEl } = createDragDom();
   const tabContainer = makeEl("div");
   const ws = makeEl("zen-workspace");
   ws.id = "ws-1";
+  const pinnedStrip = makeEl("div");
+  pinnedStrip.classList.add("zen-workspace-pinned-tabs-section");
   const strip = makeEl("div");
   strip.classList.add("zen-workspace-normal-tabs-section");
+  ws.pinnedTabsContainer = pinnedStrip;
   ws.tabsContainer = strip;
 
-  const dragged = makeFolder(makeEl, { id: "dragged-f", label: "Dragged", top: 0, height: 36, collapsed: true });
-  const collapsedTarget = makeFolder(makeEl, { id: "collapsed-f", label: "Collapsed", top: 36, height: 36, collapsed: true });
-  const expandedTarget = makeFolder(makeEl, { id: "expanded-f", label: "Expanded", top: 72, height: 108, headerHeight: 36, collapsed: false });
-  const childTabInExpanded = makeTab(makeEl, { label: "Inside Expanded", top: 108, height: 36, group: expandedTarget.group });
-  expandedTarget.container.appendChild(childTabInExpanded);
-
+  const zenDragged = makeFolder(makeEl, {
+    id: "zen-dragged",
+    label: "ZenDragged",
+    top: 0,
+    height: 36,
+    collapsed: true,
+    tag: "zen-folder",
+  });
   const zenExpanded = makeFolder(makeEl, {
     id: "zen-expanded",
     label: "ZenFolder",
-    top: 180,
+    top: 36,
     height: 108,
     headerHeight: 36,
     collapsed: false,
     tag: "zen-folder",
   });
-  const childTabInZen = makeTab(makeEl, { label: "Inside ZenFolder", top: 216, height: 36, group: zenExpanded.group, pinned: true });
+  const childTabInZen = makeTab(makeEl, { label: "Inside ZenFolder", top: 72, height: 36, group: zenExpanded.group, pinned: true });
   zenExpanded.container.appendChild(childTabInZen);
 
+  const dragged = makeFolder(makeEl, { id: "dragged-f", label: "Dragged", top: 180, height: 36, collapsed: true });
+  const collapsedTarget = makeFolder(makeEl, { id: "collapsed-f", label: "Collapsed", top: 216, height: 36, collapsed: true });
+  const expandedTarget = makeFolder(makeEl, { id: "expanded-f", label: "Expanded", top: 252, height: 108, headerHeight: 36, collapsed: false });
+  const childTabInExpanded = makeTab(makeEl, { label: "Inside Expanded", top: 288, height: 36, group: expandedTarget.group });
+  expandedTarget.container.appendChild(childTabInExpanded);
+
+  pinnedStrip.appendChild(zenDragged.group);
+  pinnedStrip.appendChild(zenExpanded.group);
   strip.appendChild(dragged.group);
   strip.appendChild(collapsedTarget.group);
   strip.appendChild(expandedTarget.group);
-  strip.appendChild(zenExpanded.group);
+  ws.appendChild(pinnedStrip);
   ws.appendChild(strip);
   tabContainer.appendChild(ws);
   doc.body.appendChild(tabContainer);
 
   let highlightClears = 0;
+  let clearVisualsCount = 0;
+  let indicatorCalls = 0;
   let lastIndicator = null;
   let forceRogueNestTarget = null;
+  let forceRogueDraggedNode = null;
   let nativeDropSawData = null;
 
   const service = {
     startTabDrag() {},
-    clearDragOverVisuals() {},
+    clearDragOverVisuals() {
+      clearVisualsCount++;
+    },
     _placeDropIndicator(pos) {
+      indicatorCalls++;
       lastIndicator = pos;
     },
     handle_dragover(event) {
@@ -930,7 +981,6 @@ test("folder-into-folder is 100% impossible across dragover, handle_dragover, ha
       if (d?._dragData) {
         d._dragData.shouldDropIntoCollapsedTabGroup = true;
         d._dragData.shouldCreateGroupOnDrop = true;
-        // Even if event.target is strip padding, Zen binary search may point dropElement to childTab or label!
         d._dragData.dropElement = event._zenNativeDropEl || event.target;
         d._dragData.dropBefore = true;
       }
@@ -939,10 +989,9 @@ test("folder-into-folder is 100% impossible across dragover, handle_dragover, ha
     handle_drop(event) {
       const d = event.dataTransfer.mozGetDataAt("application/x-moz-tabbrowser-tab", 0);
       nativeDropSawData = d?._dragData ? { ...d._dragData } : null;
-      if (forceRogueNestTarget) {
-        // Simulate a rogue native drop ignoring dropElement and physically nesting dragged inside target!
-        forceRogueNestTarget.container.appendChild(dragged.group);
-        dragged.group.setAttribute("data-atg-parent-id", forceRogueNestTarget.group.id);
+      if (forceRogueNestTarget && forceRogueDraggedNode) {
+        forceRogueNestTarget.container.appendChild(forceRogueDraggedNode);
+        forceRogueDraggedNode.setAttribute("data-atg-parent-id", forceRogueNestTarget.group.id);
       }
     },
   };
@@ -956,10 +1005,14 @@ test("folder-into-folder is 100% impossible across dragover, handle_dragover, ha
   const win = {
     document: doc,
     MutationObserver: FakeMutationObserver,
-    gBrowser: { tabContainer, tabGroups: [dragged.group, collapsedTarget.group, expandedTarget.group, zenExpanded.group] },
+    gBrowser: {
+      tabContainer,
+      tabGroups: [zenDragged.group, zenExpanded.group, dragged.group, collapsedTarget.group, expandedTarget.group],
+    },
     gZenWorkspaces: {
       activeWorkspace: "ws-1",
       activeWorkspaceStrip: strip,
+      pinnedTabsContainer: pinnedStrip,
       workspaceElement: (id) => (id === "ws-1" ? ws : null),
     },
     gZenFolders: {
@@ -977,16 +1030,16 @@ test("folder-into-folder is 100% impossible across dragover, handle_dragover, ha
   try {
     const dragData = {};
     dragged.labelEl._dragData = dragData;
-    service.startTabDrag({ clientY: 18 }, dragged.labelEl, {});
+    service.startTabDrag({ clientY: 198 }, dragged.labelEl, {});
 
     // 0. folder-sync nestGroupUnder refuses nesting while folder drag is active!
     assert.equal(nestGroupUnder(dragged.group, collapsedTarget.group, { win, save: false, sync: false }), false);
 
-    // 1. Hovering collapsed tab-group center -> rewritten to collapsedTarget.group, never drop-into
+    // 1. Hovering same-section collapsed tab-group center -> rewritten to collapsedTarget.group, never drop-into
     const evCollapsed = {
       type: "dragover",
       target: collapsedTarget.labelEl,
-      clientY: 54,
+      clientY: 234,
       dataTransfer: {
         types: ["application/x-moz-tabbrowser-tab"],
         mozGetDataAt: () => dragged.labelEl,
@@ -1001,11 +1054,11 @@ test("folder-into-folder is 100% impossible across dragover, handle_dragover, ha
     assert.equal(tabContainer.hasAttribute("movingtab-addToGroup"), false);
     assert.ok(highlightClears > 0);
 
-    // 2. Hovering a TAB inside an EXPANDED tab-group -> rewritten to outer expandedTarget.group with dropBefore=false & indicator at folder bottom (180)!
+    // 2. Hovering a TAB inside a same-section EXPANDED tab-group -> rewritten to outer expandedTarget.group with dropBefore=false & indicator at folder bottom (360)!
     const evChildTab = {
       type: "dragover",
       target: childTabInExpanded,
-      clientY: 120,
+      clientY: 300,
       dataTransfer: {
         types: ["application/x-moz-tabbrowser-tab"],
         mozGetDataAt: () => dragged.labelEl,
@@ -1015,46 +1068,49 @@ test("folder-into-folder is 100% impossible across dragover, handle_dragover, ha
     service.handle_dragover(evChildTab);
     assert.equal(dragData.dropElement, expandedTarget.group, "Child tab target rewritten to outer tab-group");
     assert.equal(dragData.dropBefore, false, "Dropping over child tab inside expanded folder places AFTER outer folder");
-    assert.equal(lastIndicator?.top, 180, "Drop indicator sits below the ENTIRE expanded folder, never inside");
+    assert.equal(lastIndicator?.top, 360, "Drop indicator sits below the ENTIRE expanded folder, never inside");
 
-    // 3. Hovering a zen-folder header (even with mismatched pinned state!) -> zen-drop-target stripped & rewritten to outer zenFolder!
-    const evZenHeader = {
+    // 3. Cross-section protection: dragging unpinned tab-group over pinned zen-folder header OR child tab
+    // MUST clear data.dropElement = null, clear visuals, and NEVER draw a cross-section drop indicator!
+    const prevIndicatorCalls = indicatorCalls;
+    const prevClearCalls = clearVisualsCount;
+    const evCrossZenHeader = {
       type: "dragover",
       target: zenExpanded.labelEl,
-      clientY: 190, // top half of zenExpanded header (180..216) -> before
+      clientY: 46,
       dataTransfer: {
         types: ["application/x-moz-tabbrowser-tab"],
         mozGetDataAt: () => dragged.labelEl,
       },
     };
-    doc.dispatchEvent(evZenHeader);
-    service.handle_dragover(evZenHeader);
+    doc.dispatchEvent(evCrossZenHeader);
+    service.handle_dragover(evCrossZenHeader);
     assert.equal(zenExpanded.header.classList.contains("zen-drop-target"), false, "zen-folder header loses zen-drop-target during folder drag");
-    assert.equal(zenExpanded.header.hasAttribute("data-zao-edge-reorder"), true);
-    assert.equal(dragData.dropElement, zenExpanded.group);
-    assert.equal(dragData.dropBefore, true);
+    assert.equal(dragData.dropElement, null, "Cross-section tab-group over zen-folder clears dropElement to null");
+    assert.equal(dragData.shouldDropIntoCollapsedTabGroup, false);
+    assert.equal(dragData.shouldCreateGroupOnDrop, false);
+    assert.ok(clearVisualsCount > prevClearCalls, "Cross-section dragover clears drop visuals");
+    assert.equal(indicatorCalls, prevIndicatorCalls, "Cross-section dragover must NOT place a drop indicator");
 
-    // 4. Hovering a TAB inside an expanded zen-folder -> rewritten to outer zen-folder with dropBefore=false!
-    const evZenChild = {
+    const evCrossZenChild = {
       type: "dragover",
       target: childTabInZen,
-      clientY: 230,
+      clientY: 90,
       dataTransfer: {
         types: ["application/x-moz-tabbrowser-tab"],
         mozGetDataAt: () => dragged.labelEl,
       },
     };
-    doc.dispatchEvent(evZenChild);
-    service.handle_dragover(evZenChild);
-    assert.equal(dragData.dropElement, zenExpanded.group);
-    assert.equal(dragData.dropBefore, false);
-    assert.equal(lastIndicator?.top, 288, "Indicator sits cleanly at bottom of expanded zen-folder");
+    doc.dispatchEvent(evCrossZenChild);
+    service.handle_dragover(evCrossZenChild);
+    assert.equal(dragData.dropElement, null, "Cross-section tab-group over tab inside zen-folder clears dropElement to null");
+    assert.equal(indicatorCalls, prevIndicatorCalls, "Still must NOT place indicator across sections");
 
-    // 5. Even when event.target is strip padding (not inside any folder!), if Zen sets dropElement=childTabInExpanded, handle_dragover STILL rewrites it!
+    // 4. Even when event.target is strip padding, if Zen sets dropElement=childTabInExpanded, handle_dragover STILL rewrites it!
     const evStripPadding = {
       type: "dragover",
       target: strip,
-      clientY: 120,
+      clientY: 300,
       _zenNativeDropEl: childTabInExpanded,
       dataTransfer: {
         types: ["application/x-moz-tabbrowser-tab"],
@@ -1065,57 +1121,214 @@ test("folder-into-folder is 100% impossible across dragover, handle_dragover, ha
     assert.equal(dragData.dropElement, expandedTarget.group);
     assert.equal(dragData.dropBefore, false);
 
-    // 6. Pre-drop sanitization + Post-drop safety net on handle_drop!
-    // Poison dragData right before drop AND enable rogue nesting inside expandedTarget!
+    // 5. Same-section pre-drop sanitization + post-drop safety net on handle_drop!
     dragData.shouldDropIntoCollapsedTabGroup = true;
     dragData.shouldCreateGroupOnDrop = true;
     dragData.dropElement = childTabInExpanded;
     dragData.dropBefore = true;
     forceRogueNestTarget = expandedTarget;
+    forceRogueDraggedNode = dragged.group;
 
     service.handle_drop({
       target: childTabInExpanded,
-      clientY: 120,
+      clientY: 300,
       dataTransfer: {
         types: ["application/x-moz-tabbrowser-tab"],
         mozGetDataAt: () => dragged.labelEl,
       },
     });
 
-    // Pre-drop sanitized what nativeDrop saw:
     assert.equal(nativeDropSawData.shouldDropIntoCollapsedTabGroup, false);
     assert.equal(nativeDropSawData.shouldCreateGroupOnDrop, false);
     assert.equal(nativeDropSawData.dropElement, expandedTarget.group);
     assert.equal(nativeDropSawData.dropBefore, false);
-
-    // Post-drop safety net caught the rogue nest and ejected dragged right AFTER expandedTarget in strip!
-    assert.equal(dragged.group.parentElement, strip, "Dragged folder was ejected out of target folder back to strip");
+    assert.equal(dragged.group.parentElement, strip, "Dragged folder ejected out of target folder back to strip");
     assert.equal(expandedTarget.group.nextSibling, dragged.group, "Ejected right AFTER expandedTarget");
     assert.equal(dragged.group.hasAttribute("data-atg-parent-id"), false, "Cleared stale parent attr");
-
-    // And zen-folder header's zen-drop-target was cleanly restored after drag ended!
     assert.equal(zenExpanded.header.classList.contains("zen-drop-target"), true);
 
-    // 7. Also test post-drop safety net when a rogue drop nests into a zen-folder with dropBefore=true!
+    // 6. Cross-section rogue post-drop safety net: unpinned tab-group forced into pinned zen-folder
+    // MUST be ejected back to its OWN normal strip (NOT placed inside pinnedStrip next to zen-folder)!
     dragged.labelEl._dragData = {
       shouldDropIntoCollapsedTabGroup: true,
       dropElement: zenExpanded.labelEl,
       dropBefore: true,
     };
-    service.startTabDrag({ clientY: 18 }, dragged.labelEl, {});
+    service.startTabDrag({ clientY: 198 }, dragged.labelEl, {});
     forceRogueNestTarget = zenExpanded;
+    forceRogueDraggedNode = dragged.group;
     service.handle_drop({
       target: zenExpanded.labelEl,
-      clientY: 185, // top half of zenExpanded header -> before
+      clientY: 46,
       dataTransfer: {
         types: ["application/x-moz-tabbrowser-tab"],
         mozGetDataAt: () => dragged.labelEl,
       },
     });
-    assert.equal(dragged.group.parentElement, strip, "Dragged folder ejected out of zen-folder back to strip");
-    assert.equal(dragged.group.nextSibling, zenExpanded.group, "Ejected right BEFORE zenExpanded");
+    assert.equal(nativeDropSawData.dropElement, null, "Pre-drop clears cross-section dropElement to null");
+    assert.equal(dragged.group.parentElement, strip, "Cross-section rogue nest ejected back to normal strip, NOT pinnedStrip");
+    assert.equal(pinnedStrip.contains(dragged.group), false);
+
+    // 7. Same-section zen-folder ↔ zen-folder anti-nesting + cross-section zen-folder → tab-group blocking!
+    const zenData = {};
+    zenDragged.labelEl._dragData = zenData;
+    service.startTabDrag({ clientY: 18 }, zenDragged.labelEl, {});
+
+    // 7a. Pinned zen-folder over child tab of another pinned zen-folder -> rewrites to outer zenExpanded!
+    const evZenOnZenChild = {
+      type: "dragover",
+      target: childTabInZen,
+      clientY: 90,
+      dataTransfer: {
+        types: ["application/x-moz-tabbrowser-tab"],
+        mozGetDataAt: () => zenDragged.labelEl,
+      },
+    };
+    doc.dispatchEvent(evZenOnZenChild);
+    service.handle_dragover(evZenOnZenChild);
+    assert.equal(zenData.dropElement, zenExpanded.group);
+    assert.equal(zenData.dropBefore, false);
+    assert.equal(lastIndicator?.top, 144, "Indicator sits cleanly at bottom of expanded zen-folder");
+
+    // 7b. Pinned zen-folder over unpinned tab-group -> cross-section blocked (dropElement = null, no indicator)!
+    const prevZenIndCalls = indicatorCalls;
+    const evZenOnUnpinned = {
+      type: "dragover",
+      target: expandedTarget.labelEl,
+      clientY: 260,
+      dataTransfer: {
+        types: ["application/x-moz-tabbrowser-tab"],
+        mozGetDataAt: () => zenDragged.labelEl,
+      },
+    };
+    doc.dispatchEvent(evZenOnUnpinned);
+    service.handle_dragover(evZenOnUnpinned);
+    assert.equal(zenData.dropElement, null, "Pinned zen-folder over unpinned tab-group sets dropElement = null");
+    assert.equal(indicatorCalls, prevZenIndCalls);
+
+    // 7c. Rogue post-drop nesting of pinned zen-folder inside unpinned tab-group ejects back to pinnedStrip!
+    forceRogueNestTarget = expandedTarget;
+    forceRogueDraggedNode = zenDragged.group;
+    service.handle_drop({
+      target: expandedTarget.labelEl,
+      clientY: 260,
+      dataTransfer: {
+        types: ["application/x-moz-tabbrowser-tab"],
+        mozGetDataAt: () => zenDragged.labelEl,
+      },
+    });
+    assert.equal(zenDragged.group.parentElement, pinnedStrip, "Pinned zen-folder ejected back to pinnedStrip, NOT normal strip");
+    assert.equal(strip.contains(zenDragged.group), false);
+
+    // 7d. Rogue post-drop nesting of pinned zen-folder inside another pinned zen-folder ejects right BEFORE outer zen-folder!
+    zenDragged.labelEl._dragData = { dropElement: zenExpanded.labelEl, dropBefore: true };
+    service.startTabDrag({ clientY: 18 }, zenDragged.labelEl, {});
+    forceRogueNestTarget = zenExpanded;
+    forceRogueDraggedNode = zenDragged.group;
+    service.handle_drop({
+      target: zenExpanded.labelEl,
+      clientY: 42, // top half of zenExpanded header (36..72) -> before
+      dataTransfer: {
+        types: ["application/x-moz-tabbrowser-tab"],
+        mozGetDataAt: () => zenDragged.labelEl,
+      },
+    });
+    assert.equal(zenDragged.group.parentElement, pinnedStrip);
+    assert.equal(zenDragged.group.nextSibling, zenExpanded.group, "Same-section zen-folder ejected right BEFORE target zen-folder");
   } finally {
     teardownFolderSync(win);
+    teardownGroupDrag(win);
+  }
+});
+
+test("handle_drop computes placement BEFORE clearing sibling shifts so cursor in shifted gap never flips dropBefore", () => {
+  const { doc, makeEl } = createDragDom();
+  const tabContainer = makeEl("div");
+  const ws = makeEl("zen-workspace");
+  const strip = makeEl("div");
+
+  // Folder A at 0..36, Folder B at 36..72
+  const folderA = makeFolder(makeEl, { id: "fa", label: "A", top: 0, height: 36, collapsed: true });
+  const folderB = makeFolder(makeEl, { id: "fb", label: "B", top: 36, height: 36, collapsed: true });
+  strip.appendChild(folderA.group);
+  strip.appendChild(folderB.group);
+  ws.appendChild(strip);
+  tabContainer.appendChild(ws);
+  doc.body.appendChild(tabContainer);
+
+  // Mirror real browser layout: live getBoundingClientRect reflects folderB's active translate3d Y shift!
+  const withTransformOffset = (node, baseRect) => {
+    const t = folderB.group.style.getPropertyValue("transform");
+    const m = /translate3d\([^,]+,\s*(-?\d+)px/.exec(t);
+    const dy = m ? Number(m[1]) : 0;
+    return { ...baseRect, top: baseRect.top + dy, bottom: baseRect.bottom + dy };
+  };
+  folderB.group.getBoundingClientRect = () => withTransformOffset(folderB.group, folderB.group._rect);
+  folderB.header.getBoundingClientRect = () => withTransformOffset(folderB.header, folderB.header._rect);
+
+  let nativeDropPlacement = null;
+  let bTransformDuringNativeDrop = null;
+  const service = {
+    startTabDrag() {},
+    handle_dragover() {},
+    handle_drop(event) {
+      const d = event.dataTransfer.mozGetDataAt("application/x-moz-tabbrowser-tab", 0);
+      nativeDropPlacement = { dropElement: d._dragData.dropElement, dropBefore: d._dragData.dropBefore };
+      bTransformDuringNativeDrop = folderB.group.style.getPropertyValue("transform");
+    },
+  };
+  tabContainer.tabDragAndDrop = service;
+
+  class FakeMutationObserver {
+    observe() {}
+    disconnect() {}
+  }
+
+  const win = {
+    document: doc,
+    MutationObserver: FakeMutationObserver,
+    gBrowser: { tabContainer },
+    getComputedStyle: (el) => el._computed || { display: "flex", visibility: "visible", getPropertyValue: () => "" },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  setupGroupDrag(win);
+  try {
+    const dragData = {};
+    folderA.labelEl._dragData = dragData;
+    service.startTabDrag({ clientY: 18 }, folderA.labelEl, {});
+
+    // Drag A down past B (mid 54) -> B shifts UP by -36px to visual rect 0..36 (mid 18),
+    // leaving an open gap at 36..72!
+    const evDown = {
+      type: "dragover",
+      target: folderB.labelEl,
+      clientY: 60,
+      dataTransfer: { types: ["application/x-moz-tabbrowser-tab"], mozGetDataAt: () => folderA.labelEl },
+    };
+    doc.dispatchEvent(evDown);
+    service.handle_dragover(evDown);
+    assert.equal(folderB.group.style.getPropertyValue("transform"), "translate3d(0, -36px, 0)");
+    assert.equal(folderB.header.getBoundingClientRect().top, 0, "Shifted B sits visually at 0..36");
+
+    // Now cursor rests inside the open gap at clientY = 45 (below shifted B 0..36,
+    // yet ABOVE unshifted B's midpoint 54!). Releasing here MUST drop AFTER B (dropBefore === false)!
+    dragData.dropElement = folderB.labelEl;
+    service.handle_drop({
+      target: folderB.labelEl,
+      clientY: 45,
+      dataTransfer: { types: ["application/x-moz-tabbrowser-tab"], mozGetDataAt: () => folderA.labelEl },
+    });
+
+    assert.equal(nativeDropPlacement.dropElement, folderB.group);
+    assert.equal(
+      nativeDropPlacement.dropBefore,
+      false,
+      "Release inside shifted gap (clientY=45) MUST stay dropBefore=false and never flip when transforms clear",
+    );
+    assert.equal(bTransformDuringNativeDrop, "", "Sibling transforms are still cleared before nativeDrop executes");
+  } finally {
     teardownGroupDrag(win);
   }
 });

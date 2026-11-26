@@ -58,14 +58,14 @@ const DRAG_STYLES_CSS = `
       var(--tab-background-color-selected, light-dark(rgba(255, 255, 255, 0.78), rgba(255, 255, 255, 0.16))) 88%,
       var(--zao-drag-accent, var(--zen-primary-color, AccentColor)) 12%
     );
-  color: var(--tab-text-color-selected, var(--toolbar-color, CanvasText));
+  color: var(--zao-drag-color, var(--toolbar-color, CanvasText));
   border: 1px solid color-mix(
     in srgb,
     var(--zao-drag-accent, var(--zen-primary-color, AccentColor)) 34%,
     light-dark(rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.22))
   );
   box-shadow:
-    var(--tab-box-shadow-selected, 0 2px 6px rgba(0, 0, 0, 0.12)),
+    0 0.8px 1.5px 0px light-dark(rgba(0, 0, 0, 0.15), rgba(0, 0, 0, 0.05)),
     0 0 18px 2px color-mix(
       in srgb,
       var(--zao-drag-accent, var(--zen-primary-color, AccentColor)) 28%,
@@ -189,6 +189,9 @@ const isFolderElement = (el) => {
   if (el.hasAttribute?.("split-view-group")) return false;
   return true;
 };
+
+const isFolderPinned = (el) =>
+  Boolean(el?.isZenFolder || tagOf(el) === "zen-folder" || el?.pinned || el?.labelElement?.pinned);
 
 /**
  * Walk DOM ancestors (and logical `.group` links) to locate the top-level
@@ -615,8 +618,8 @@ export const setupGroupDrag = (win = globalThis.window) => {
   };
 
   /**
-   * Enforce the hard anti-nesting invariant on Zen's `_dragData` in both
-   * `handle_dragover` and `handle_drop`.
+   * Enforce the hard anti-nesting & pinned-section compatibility invariant on
+   * Zen's `_dragData` in both `handle_dragover` and `handle_drop`.
    */
   const sanitizeFolderDropData = (data, draggedFolder, event) => {
     if (!data || !draggedFolder) return null;
@@ -624,13 +627,30 @@ export const setupGroupDrag = (win = globalThis.window) => {
     data.shouldCreateGroupOnDrop = false;
     data.expandGroupOnDrop = false;
 
+    const draggedPinned = isFolderPinned(draggedFolder);
+
     let outerFolder = data.dropElement ? findOutermostFolder(data.dropElement) : null;
     if (!outerFolder && event?.target) {
       outerFolder = findOutermostFolder(event.target);
     }
 
     if (!outerFolder || outerFolder === draggedFolder || draggedFolder.contains?.(outerFolder)) {
+      // Also guard cross-section drops onto a non-folder tab (e.g. zen-folder over unpinned tab).
+      const dropEl = data.dropElement;
+      if (dropEl && typeof dropEl.pinned === "boolean" && Boolean(dropEl.pinned) !== draggedPinned) {
+        data.dropElement = null;
+        data.dropBefore = undefined;
+        return { outerFolder: null, crossSectionBlocked: true, before: false, bounds: null };
+      }
       return null;
+    }
+
+    // Zen zen-folders live in the pinned section (pinned=true) while tab-groups live in the
+    // unpinned section (pinned=false). Never cross-target across sections.
+    if (isFolderPinned(outerFolder) !== draggedPinned) {
+      data.dropElement = null;
+      data.dropBefore = undefined;
+      return { outerFolder, crossSectionBlocked: true, before: false, bounds: null };
     }
 
     const { before, bounds } = getFolderReorderPlacement(outerFolder, event, data.dropBefore);
@@ -640,7 +660,7 @@ export const setupGroupDrag = (win = globalThis.window) => {
     if (Number.isInteger(baseIdx)) {
       data.animDropElementIndex = baseIdx + (before ? 0 : 1);
     }
-    return { outerFolder, before, bounds };
+    return { outerFolder, crossSectionBlocked: false, before, bounds };
   };
 
   const snapshotContainer = (container, draggedFolder, prevShifted) => {
@@ -742,11 +762,15 @@ export const setupGroupDrag = (win = globalThis.window) => {
     preview.setAttribute("aria-hidden", "true");
 
     const header = groupHeader(folder);
+    const labelEl = folder.labelElement || header?.querySelector?.(".tab-group-label");
     const folderComputed = win.getComputedStyle?.(folder);
     const headerComputed = header && header !== folder ? win.getComputedStyle?.(header) : folderComputed;
+    const labelComputed = labelEl ? win.getComputedStyle?.(labelEl) : headerComputed;
 
     // Copy sidebar/folder theme tokens so the fixed preview matches the active
     // workspace's dark/light scheme, squircle radius, and 3D folder icon colors.
+    // Deliberately omit `--tab-text-color-selected` (IACVT typo in Zen's zen-workspaces.css)
+    // and `--tab-box-shadow-selected` (can resolve to `none`, invalidating multi-layer box-shadow).
     const inheritedVars = [
       "--atg-folder-tint",
       "--tab-group-color",
@@ -755,8 +779,6 @@ export const setupGroupDrag = (win = globalThis.window) => {
       "--zen-folder-stroke",
       "--zen-primary-color",
       "--tab-background-color-selected",
-      "--tab-text-color-selected",
-      "--tab-box-shadow-selected",
       "--toolbar-color",
       "--border-radius-medium",
       "--zen-squircle-value",
@@ -767,6 +789,14 @@ export const setupGroupDrag = (win = globalThis.window) => {
         headerComputed?.getPropertyValue?.(name)?.trim() ||
         "";
       if (val) setStyleProp(preview, name, val);
+    }
+
+    const resolvedColor =
+      [labelComputed?.color, headerComputed?.color, folderComputed?.color].find(
+        (c) => typeof c === "string" && c.trim() && c.trim() !== "transparent" && c.trim() !== "rgba(0, 0, 0, 0)",
+      ) || "";
+    if (resolvedColor) {
+      setStyleProp(preview, "--zao-drag-color", resolvedColor.trim());
     }
 
     const accent =
@@ -1161,12 +1191,17 @@ export const setupGroupDrag = (win = globalThis.window) => {
     if (session.folder?.contains?.(target)) return session.originContainer;
     if (session.originContainer?.contains?.(target)) return session.originContainer;
 
+    const draggedPinned = isFolderPinned(session.folder);
     const outerFolder = findOutermostFolder(target);
     if (outerFolder && outerFolder !== session.folder && !session.folder.contains?.(outerFolder)) {
+      if (isFolderPinned(outerFolder) !== draggedPinned) return session.originContainer;
       return outerFolder.parentElement || session.originContainer;
     }
     const hoveredTab = target.closest?.("tab");
     if (hoveredTab && !session.folder.contains?.(hoveredTab)) {
+      if (typeof hoveredTab.pinned === "boolean" && Boolean(hoveredTab.pinned) !== draggedPinned) {
+        return session.originContainer;
+      }
       return hoveredTab.parentElement || session.originContainer;
     }
     return session.originContainer;
@@ -1202,7 +1237,8 @@ export const setupGroupDrag = (win = globalThis.window) => {
       hoveredOuter &&
       hoveredOuter !== activeDrag.folder &&
       !activeDrag.folder.contains?.(hoveredOuter) &&
-      hoveredOuter.parentElement === container
+      hoveredOuter.parentElement === container &&
+      isFolderPinned(hoveredOuter) === isFolderPinned(activeDrag.folder)
     ) {
       const { before } = getFolderReorderPlacement(hoveredOuter, event, true);
       edgeTarget = { el: hoveredOuter, before };
@@ -1293,7 +1329,7 @@ export const setupGroupDrag = (win = globalThis.window) => {
         const sanitized = sanitizeFolderDropData(data, draggedFolder, event);
         if (sanitized) {
           this.clearDragOverVisuals?.();
-          if (sanitized.bounds?.height) {
+          if (!sanitized.crossSectionBlocked && sanitized.bounds?.height) {
             this._placeDropIndicator?.({
               left: sanitized.bounds.left + 2,
               width: Math.max(0, sanitized.bounds.width - 4),
@@ -1358,30 +1394,38 @@ export const setupGroupDrag = (win = globalThis.window) => {
     const dragged = getDraggedFromEvent(event);
     const draggingFolder = isDraggedFolderPayload(dragged);
     const draggedFolder = draggingFolder ? getDraggedFolderNode(dragged) : null;
+    const originContainerBeforeDrop = activeDrag?.originContainer || draggedFolder?.parentElement || null;
 
     let intendedOuterFolder = null;
     let intendedDropBefore = false;
 
     if (draggingFolder && draggedFolder) {
-      // Clear our sibling shift transforms before nativeDrop reads DOM coordinates.
-      if (activeDrag) {
-        clearShiftedNodes(activeDrag.shiftedNodes, { immediate: true });
-      }
+      // Compute placement BEFORE clearing sibling shifts so live shifted rects
+      // match the cursor gap where the user released the mouse (prevents drop flip!).
       const data = dragged?._dragData;
       if (data) {
         const sanitized = sanitizeFolderDropData(data, draggedFolder, event);
-        if (sanitized) {
+        if (sanitized && !sanitized.crossSectionBlocked) {
           intendedOuterFolder = sanitized.outerFolder;
           intendedDropBefore = sanitized.before;
-        } else {
+        } else if (!sanitized?.crossSectionBlocked) {
           intendedOuterFolder = findOutermostFolder(data.dropElement) || findOutermostFolder(event?.target);
           intendedDropBefore = Boolean(data.dropBefore);
         }
       } else if (event?.target) {
-        intendedOuterFolder = findOutermostFolder(event.target);
-        if (intendedOuterFolder && intendedOuterFolder !== draggedFolder) {
-          intendedDropBefore = getFolderReorderPlacement(intendedOuterFolder, event, false).before;
+        const targetOuter = findOutermostFolder(event.target);
+        if (
+          targetOuter &&
+          targetOuter !== draggedFolder &&
+          isFolderPinned(targetOuter) === isFolderPinned(draggedFolder)
+        ) {
+          intendedOuterFolder = targetOuter;
+          intendedDropBefore = getFolderReorderPlacement(targetOuter, event, false).before;
         }
+      }
+      // Now clear our sibling shift transforms before nativeDrop performs DOM moves.
+      if (activeDrag) {
+        clearShiftedNodes(activeDrag.shiftedNodes, { immediate: true });
       }
     }
 
@@ -1391,14 +1435,21 @@ export const setupGroupDrag = (win = globalThis.window) => {
       if (draggingFolder && draggedFolder?.isConnected) {
         // Post-drop hard safety net: if nativeDrop STILL nested the dragged folder
         // inside any outer tab-group or zen-folder, immediately eject it cleanly
-        // right before or after that outer folder.
+        // (next to same-section outer folder, or back to its own valid root container
+        // if landed inside a cross-section pinned/unpinned outer folder).
         const landedOuter = findOutermostFolder(draggedFolder.parentElement);
         if (landedOuter && landedOuter !== draggedFolder && !draggedFolder.contains?.(landedOuter)) {
+          const crossSection = isFolderPinned(draggedFolder) !== isFolderPinned(landedOuter);
           const before =
             intendedOuterFolder === landedOuter
               ? intendedDropBefore
               : getFolderReorderPlacement(landedOuter, event, intendedDropBefore).before;
-          relocateFolderOutside(draggedFolder, landedOuter, { win, before });
+          relocateFolderOutside(draggedFolder, landedOuter, {
+            win,
+            before,
+            crossSection,
+            fallbackContainer: originContainerBeforeDrop,
+          });
         } else {
           draggedFolder.removeAttribute?.("data-atg-parent-id");
           draggedFolder.removeAttribute?.("data-zao-parent-id");
