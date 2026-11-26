@@ -1351,33 +1351,37 @@ tab-group:not([split-view-group])[drag-image] > .tab-group-label-container {
   visibility: visible !important;
   opacity: 1 !important;
 }
-tab-group:not([split-view-group]):not([atg-folder-look])[drag-image] > .tab-group-label-container,
-:not(tab-group) > .tab-group-label-container[drag-image] {
+:where(:root:not([data-zao-zia="true"])) tab-group:not([split-view-group]):not([atg-folder-look])[drag-image] > .tab-group-label-container,
+:where(:root:not([data-zao-zia="true"])) :not(tab-group) > .tab-group-label-container[drag-image] {
   visibility: visible !important;
   opacity: 1 !important;
   position: relative !important;
   border-radius: calc(var(--border-radius-medium, 14px) / var(--zen-squircle-value, 1.3)) !important;
   background-color: light-dark(
-    color-mix(in srgb, var(--tab-background-color-selected, rgba(255, 255, 255, 0.85)) 92%, var(--atg-folder-tint, var(--zen-primary-color, AccentColor)) 8%),
-    color-mix(in srgb, var(--tab-background-color-selected, rgba(255, 255, 255, 0.2)) 88%, var(--atg-folder-tint, var(--zen-primary-color, AccentColor)) 12%)
+    color-mix(in srgb, var(--tab-background-color-selected, rgba(255, 255, 255, 0.84)) 78%, var(--atg-folder-tint, var(--zen-primary-color, AccentColor)) 16%),
+    color-mix(in srgb, var(--tab-background-color-selected, rgba(255, 255, 255, 0.2)) 74%, var(--atg-folder-tint, var(--zen-primary-color, AccentColor)) 22%)
   ) !important;
   box-shadow:
+    inset 0 1px 0 0 light-dark(rgba(255, 255, 255, 0.68), rgba(255, 255, 255, 0.18)),
+    inset 0 0 0 0.75px light-dark(
+      color-mix(in srgb, var(--atg-folder-tint, var(--zen-primary-color, AccentColor)) 36%, rgba(0, 0, 0, 0.08)),
+      color-mix(in srgb, var(--atg-folder-tint, var(--zen-primary-color, AccentColor)) 46%, rgba(255, 255, 255, 0.16))
+    ),
     0 0.8px 1.5px 0px light-dark(rgba(0, 0, 0, 0.15), rgba(0, 0, 0, 0.05)),
-    inset 0 1px 0 0 light-dark(rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.2)),
-    0 0 16px -2px light-dark(
-      color-mix(in srgb, var(--atg-folder-tint, var(--zen-primary-color, AccentColor)) 24%, transparent),
-      color-mix(in srgb, var(--atg-folder-tint, var(--zen-primary-color, AccentColor)) 38%, transparent)
+    0 6px 18px -4px light-dark(
+      color-mix(in srgb, var(--atg-folder-tint, var(--zen-primary-color, AccentColor)) 24%, rgba(0, 0, 0, 0.14)),
+      color-mix(in srgb, var(--atg-folder-tint, var(--zen-primary-color, AccentColor)) 30%, rgba(0, 0, 0, 0.34))
     ) !important;
 }
 
-/* Drop-into-folder vs edge-reorder visual cue — scoped away from Zia's [zia-drop-slot],
+/* Drop-into-folder vs edge-reorder visual cue — scoped away from Zia, Zia's [zia-drop-slot],
    native zen-folder, and [atg-folder-look] (which draws a squircle ring on ::before). */
-tab-group:not([split-view-group]):not([is-zen-folder]):not([atg-folder-look]) > .tab-group-label-container.zen-drop-target[dragover]:not([data-zao-edge-reorder]):not([zia-drop-slot]) {
+:where(:root:not([data-zao-zia="true"])) tab-group:not([split-view-group]):not([is-zen-folder]):not([atg-folder-look]) > .tab-group-label-container.zen-drop-target[dragover]:not([data-zao-edge-reorder]):not([zia-drop-slot]) {
   outline: 1.5px solid color-mix(in srgb, var(--atg-folder-tint, var(--tab-group-color, var(--zen-primary-color, AccentColor))) 68%, transparent);
   outline-offset: -1.5px;
   border-radius: var(--border-radius-medium, 14px);
 }
-tab-group:not([split-view-group]):not([is-zen-folder]):not([atg-folder-look]) > .tab-group-label-container[data-zao-edge-reorder]:not([zia-drop-slot]) {
+:where(:root:not([data-zao-zia="true"])) tab-group:not([split-view-group]):not([is-zen-folder]):not([atg-folder-look]) > .tab-group-label-container[data-zao-edge-reorder]:not([zia-drop-slot]) {
   outline: none;
 }
 

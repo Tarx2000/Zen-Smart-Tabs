@@ -75,51 +75,105 @@ tab-group[atg-folder-look]:not([split-view-group]) {
     color-mix(in srgb, var(--atg-folder-tint) 35%, #ebebeb)
   );
 
-  /* Native Zen frosted glass surfaces & soft ambient back-glow tokens */
+  /* Standalone (non-Zia) Zen-native tinted frosted glass surfaces.
+     All glow stacks share an identical 4-layer inset/inset/outer/outer structure
+     so box-shadow interpolates continuously across every state with zero flicker. */
+  --zao-folder-surface-rest: light-dark(
+    color-mix(in srgb, var(--atg-folder-tint) 9%, rgba(255, 255, 255, 0.36)),
+    color-mix(in srgb, var(--atg-folder-tint) 13%, rgba(255, 255, 255, 0.045))
+  );
+  --zao-folder-surface-open: light-dark(
+    color-mix(in srgb, var(--atg-folder-tint) 13%, rgba(255, 255, 255, 0.48)),
+    color-mix(in srgb, var(--atg-folder-tint) 17%, rgba(255, 255, 255, 0.065))
+  );
   --zao-folder-surface-hover: light-dark(
-    color-mix(in srgb, var(--tab-background-color-hover, rgba(0, 0, 0, 0.07)) 82%, var(--atg-folder-tint) 10%),
-    color-mix(in srgb, rgba(255, 255, 255, 0.1) 88%, var(--atg-folder-tint) 12%)
+    color-mix(in srgb, var(--tab-background-color-hover, rgba(0, 0, 0, 0.07)) 68%, color-mix(in srgb, var(--atg-folder-tint) 18%, rgba(255, 255, 255, 0.56))),
+    color-mix(in srgb, rgba(255, 255, 255, 0.1) 66%, color-mix(in srgb, var(--atg-folder-tint) 24%, rgba(255, 255, 255, 0.08)))
   );
   --zao-folder-surface-active-soft: light-dark(
-    color-mix(in srgb, var(--tab-background-color-selected, rgba(255, 255, 255, 0.8)) 52%, transparent),
-    color-mix(in srgb, var(--tab-background-color-selected, rgba(255, 255, 255, 0.18)) 58%, transparent)
+    color-mix(in srgb, var(--tab-background-color-selected, rgba(255, 255, 255, 0.8)) 52%, color-mix(in srgb, var(--atg-folder-tint) 14%, transparent)),
+    color-mix(in srgb, var(--tab-background-color-selected, rgba(255, 255, 255, 0.18)) 58%, color-mix(in srgb, var(--atg-folder-tint) 18%, transparent))
   );
   --zao-folder-surface-active-collapsed: light-dark(
-    color-mix(in srgb, var(--tab-background-color-selected, rgba(255, 255, 255, 0.8)) 72%, var(--atg-folder-tint) 6%),
-    color-mix(in srgb, var(--tab-background-color-selected, rgba(255, 255, 255, 0.18)) 76%, var(--atg-folder-tint) 10%)
+    color-mix(in srgb, var(--tab-background-color-selected, rgba(255, 255, 255, 0.8)) 72%, var(--atg-folder-tint) 10%),
+    color-mix(in srgb, var(--tab-background-color-selected, rgba(255, 255, 255, 0.18)) 74%, var(--atg-folder-tint) 16%)
   );
   --zao-folder-surface-active: light-dark(
-    color-mix(in srgb, var(--tab-background-color-selected, rgba(255, 255, 255, 0.8)) 92%, var(--atg-folder-tint) 8%),
-    color-mix(in srgb, var(--tab-background-color-selected, rgba(255, 255, 255, 0.18)) 88%, var(--atg-folder-tint) 12%)
+    color-mix(in srgb, var(--tab-background-color-selected, rgba(255, 255, 255, 0.8)) 86%, var(--atg-folder-tint) 14%),
+    color-mix(in srgb, var(--tab-background-color-selected, rgba(255, 255, 255, 0.18)) 82%, var(--atg-folder-tint) 18%)
   );
+  --zao-folder-surface-drag: light-dark(
+    color-mix(in srgb, var(--tab-background-color-selected, rgba(255, 255, 255, 0.84)) 78%, var(--atg-folder-tint) 16%),
+    color-mix(in srgb, var(--tab-background-color-selected, rgba(255, 255, 255, 0.2)) 74%, var(--atg-folder-tint) 22%)
+  );
+  --zao-folder-glow-rest:
+    inset 0 1px 0 0 light-dark(rgba(255, 255, 255, 0.45), rgba(255, 255, 255, 0.07)),
+    inset 0 0 0 0.75px light-dark(
+      color-mix(in srgb, var(--atg-folder-tint) 22%, rgba(0, 0, 0, 0.06)),
+      color-mix(in srgb, var(--atg-folder-tint) 26%, rgba(255, 255, 255, 0.08))
+    ),
+    0 0.8px 1.5px 0px transparent,
+    0 2px 10px -2px transparent;
+  --zao-folder-glow-open:
+    inset 0 1px 0 0 light-dark(rgba(255, 255, 255, 0.54), rgba(255, 255, 255, 0.1)),
+    inset 0 0 0 0.75px light-dark(
+      color-mix(in srgb, var(--atg-folder-tint) 28%, rgba(0, 0, 0, 0.07)),
+      color-mix(in srgb, var(--atg-folder-tint) 34%, rgba(255, 255, 255, 0.1))
+    ),
+    0 0.8px 1.5px 0px light-dark(rgba(0, 0, 0, 0.06), rgba(0, 0, 0, 0.03)),
+    0 2px 10px -3px light-dark(
+      color-mix(in srgb, var(--atg-folder-tint) 10%, transparent),
+      color-mix(in srgb, var(--atg-folder-tint) 16%, transparent)
+    );
   --zao-folder-glow-hover:
-    inset 0 1px 0 0 light-dark(rgba(255, 255, 255, 0.52), rgba(255, 255, 255, 0.12)),
-    0 0 0 0.5px light-dark(rgba(0, 0, 0, 0.05), rgba(255, 255, 255, 0.09)),
+    inset 0 1px 0 0 light-dark(rgba(255, 255, 255, 0.58), rgba(255, 255, 255, 0.13)),
+    inset 0 0 0 0.75px light-dark(
+      color-mix(in srgb, var(--atg-folder-tint) 32%, rgba(0, 0, 0, 0.07)),
+      color-mix(in srgb, var(--atg-folder-tint) 40%, rgba(255, 255, 255, 0.12))
+    ),
+    0 0.8px 1.5px 0px light-dark(rgba(0, 0, 0, 0.08), rgba(0, 0, 0, 0.04)),
     0 2px 10px -2px light-dark(
       color-mix(in srgb, var(--atg-folder-tint) 16%, transparent),
-      color-mix(in srgb, var(--atg-folder-tint) 26%, transparent)
+      color-mix(in srgb, var(--atg-folder-tint) 24%, transparent)
     );
   --zao-folder-glow-soft:
-    inset 0 1px 0 0 light-dark(rgba(255, 255, 255, 0.45), rgba(255, 255, 255, 0.11)),
-    0 0 0 0.5px light-dark(
-      color-mix(in srgb, var(--atg-folder-tint) 16%, rgba(0, 0, 0, 0.05)),
-      color-mix(in srgb, var(--atg-folder-tint) 24%, rgba(255, 255, 255, 0.1))
+    inset 0 1px 0 0 light-dark(rgba(255, 255, 255, 0.52), rgba(255, 255, 255, 0.12)),
+    inset 0 0 0 0.75px light-dark(
+      color-mix(in srgb, var(--atg-folder-tint) 28%, rgba(0, 0, 0, 0.06)),
+      color-mix(in srgb, var(--atg-folder-tint) 36%, rgba(255, 255, 255, 0.12))
     ),
+    0 0.8px 1.5px 0px light-dark(rgba(0, 0, 0, 0.1), rgba(0, 0, 0, 0.04)),
     0 0 12px -3px light-dark(
       color-mix(in srgb, var(--atg-folder-tint) 18%, transparent),
-      color-mix(in srgb, var(--atg-folder-tint) 28%, transparent)
+      color-mix(in srgb, var(--atg-folder-tint) 26%, transparent)
     );
   --zao-folder-glow-active:
-    0 0.8px 1.5px 0px light-dark(rgba(0, 0, 0, 0.15), rgba(0, 0, 0, 0.05)),
     inset 0 1px 0 0 light-dark(rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.2)),
-    0 0 0 0.5px light-dark(
-      color-mix(in srgb, var(--atg-folder-tint) 24%, rgba(0, 0, 0, 0.06)),
-      color-mix(in srgb, var(--atg-folder-tint) 36%, rgba(255, 255, 255, 0.15))
+    inset 0 0 0 0.75px light-dark(
+      color-mix(in srgb, var(--atg-folder-tint) 34%, rgba(0, 0, 0, 0.07)),
+      color-mix(in srgb, var(--atg-folder-tint) 44%, rgba(255, 255, 255, 0.16))
     ),
-    0 0 16px -2px light-dark(
-      color-mix(in srgb, var(--atg-folder-tint) 24%, transparent),
-      color-mix(in srgb, var(--atg-folder-tint) 38%, transparent)
+    0 0.8px 1.5px 0px light-dark(rgba(0, 0, 0, 0.15), rgba(0, 0, 0, 0.05)),
+    0 0 14px -2px light-dark(
+      color-mix(in srgb, var(--atg-folder-tint) 22%, transparent),
+      color-mix(in srgb, var(--atg-folder-tint) 34%, transparent)
     );
+  --zao-folder-glow-drag:
+    inset 0 1px 0 0 light-dark(rgba(255, 255, 255, 0.68), rgba(255, 255, 255, 0.18)),
+    inset 0 0 0 0.75px light-dark(
+      color-mix(in srgb, var(--atg-folder-tint) 36%, rgba(0, 0, 0, 0.08)),
+      color-mix(in srgb, var(--atg-folder-tint) 46%, rgba(255, 255, 255, 0.16))
+    ),
+    0 0.8px 1.5px 0px light-dark(rgba(0, 0, 0, 0.15), rgba(0, 0, 0, 0.05)),
+    0 6px 18px -4px light-dark(
+      color-mix(in srgb, var(--atg-folder-tint) 24%, rgba(0, 0, 0, 0.14)),
+      color-mix(in srgb, var(--atg-folder-tint) 30%, rgba(0, 0, 0, 0.34))
+    );
+  --zao-folder-glow-drop:
+    inset 0 1px 0 0 light-dark(rgba(255, 255, 255, 0.65), rgba(255, 255, 255, 0.18)),
+    inset 0 0 0 1.5px color-mix(in srgb, var(--atg-folder-tint) 72%, transparent),
+    0 0.8px 1.5px 0px light-dark(rgba(0, 0, 0, 0.1), rgba(0, 0, 0, 0.05)),
+    0 0 16px -2px color-mix(in srgb, var(--atg-folder-tint) 40%, transparent);
   --zao-folder-icon-spring: var(
     --zia-spring,
     linear(
@@ -131,7 +185,6 @@ tab-group[atg-folder-look]:not([split-view-group]) {
 
   & > .tab-group-label-container {
     position: relative !important;
-    isolation: isolate;
     display: flex !important;
     flex-direction: row !important;
     flex: 0 0 auto !important;
@@ -148,6 +201,11 @@ tab-group[atg-folder-look]:not([split-view-group]) {
     background-color: transparent !important;
     border-radius: 0 !important;
 
+    /* Isolate standalone ::before stacking layer without affecting Zia's tab-group::before card */
+    :where(:root:not([data-zao-zia="true"])) & {
+      isolation: isolate;
+    }
+
     /* :where keeps specificity strictly at (0,3,1), safely below Zia's (0,4,x) rules */
     :where(:root[zen-sidebar-expanded="true"]) & {
       padding-inline-end: calc(var(--tab-group-label-padding) * 2) !important;
@@ -161,11 +219,14 @@ tab-group[atg-folder-look]:not([split-view-group]) {
       background-color: transparent !important;
     }
 
+    /* Never override transform transitions during drag / sibling sliding, and yield to Zia */
     @media not (prefers-reduced-motion: reduce) {
-      transition: scale 110ms cubic-bezier(0.22, 1, 0.36, 1);
+      :where(:root:not([data-zao-zia="true"]) #tabbrowser-tabs:not([movingtab])) &:where(:not([data-zao-drag-shift="true"])) {
+        transition: scale 110ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
     }
 
-    :where(:root:not([data-zao-renaming-folder="true"]) #tabbrowser-tabs:not([movingtab])) &:where(:active:not(:has(.zao-folder-rename-input))) {
+    :where(:root:not([data-zao-zia="true"]):not([data-zao-renaming-folder="true"]) #tabbrowser-tabs:not([movingtab])) &:where(:active:not(:has(.zao-folder-rename-input))) {
       scale: var(--zen-active-tab-scale, 0.985);
       rotate: 0.01deg;
     }
@@ -178,32 +239,47 @@ tab-group[atg-folder-look]:not([split-view-group]) {
       width: calc(100% - 4px) !important;
       height: calc(100% - 4px) !important;
       background-color: transparent !important;
-      box-shadow: 0 0 0 0 transparent !important;
+      box-shadow: none !important;
       border-radius: var(--border-radius-medium, 14px) !important;
       z-index: -1 !important;
       pointer-events: none;
-      transition:
-        background-color 160ms cubic-bezier(0.22, 1, 0.36, 1),
-        box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1),
-        opacity 160ms ease;
 
       @media (-moz-pref("layout.css.corner-shape.enabled")) {
         corner-shape: superellipse(var(--zen-squircle-value, 1.3));
       }
     }
 
-    &::after {
+    :where(:root:not([data-zao-zia="true"])) &::before {
+      background-color: var(--zao-folder-surface-rest) !important;
+      box-shadow: var(--zao-folder-glow-rest) !important;
+      transition:
+        background-color 160ms cubic-bezier(0.22, 1, 0.36, 1),
+        box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1),
+        opacity 160ms ease;
+    }
+
+    /* Preserve Zia's ::after chevron while suppressing Firefox's legacy group ::after */
+    :where(:root:not([data-zao-zia="true"])) &::after {
       display: none !important;
     }
 
-    & > :where(label.tab-group-label, .zao-folder-rename-input) {
+    & > :where(label.tab-group-label) {
       flex: 1 1 auto !important;
       min-width: 0 !important;
       width: auto !important;
       padding: 0 0 0 32px !important;
+      padding-inline: 32px 0 !important;
     }
 
-    /* Plain `label` stays at (0,3,2), under Zia's color/weight rules */
+    & > :where(.zao-folder-rename-input) {
+      flex: 1 1 auto !important;
+      min-width: 0 !important;
+      width: auto !important;
+      margin-inline-start: 28px !important;
+      padding: 0 6px !important;
+    }
+
+    /* Plain `label` stays at (0,3,2), under Zia's color/weight/chevron rules */
     & > label {
       border: none !important;
       outline: none !important;
@@ -219,13 +295,9 @@ tab-group[atg-folder-look]:not([split-view-group]) {
       overflow: hidden !important;
       text-overflow: ellipsis !important;
       white-space: nowrap !important;
-      mask-image: linear-gradient(to left, transparent, black var(--tab-label-mask-size, 1.5em)) !important;
+      mask-image: none !important;
       background: transparent !important;
       user-select: none !important;
-
-      &:where(:-moz-locale-dir(rtl)) {
-        mask-image: linear-gradient(to right, transparent, black var(--tab-label-mask-size, 1.5em)) !important;
-      }
 
       :where(:root:not([zen-sidebar-expanded])) & {
         padding: 0 !important;
@@ -243,7 +315,7 @@ tab-group[atg-folder-look]:not([split-view-group]) {
       pointer-events: none;
 
       :where(:root[zen-sidebar-expanded]) & {
-        left: 5px;
+        inset-inline-start: 5px;
       }
     }
 
@@ -305,50 +377,65 @@ tab-group[atg-folder-look]:not([split-view-group]) {
     & :where(.tab-group-folder-icon svg[active="true"] .dots) { opacity: 1; }
   }
 
-  /* State-ordered luminous Zen surfaces & back-glows — all strictly (0,3,2) via :where(...)
-     so Zia's (0,4,x) rules always win while source order governs exact state precedence:
-     rest-active < collapsed-active < hover < active-hover < press < drop-into < selected/drag. */
-  &:where([data-zao-has-selected="true"], [hasactivetab]) > .tab-group-label-container::before {
+  /* Keep dragged folder SVG icon steady in its closed pose without hover-peek jitter */
+  &:where([data-zao-dragging-folder="true"]) > .tab-group-label-container:where(:hover) :where(.tab-group-folder-icon svg[state="close"] :is(.back, .front, .dots, .icon)) {
+    transform: none;
+  }
+
+  /* Standalone (non-Zia) state-ordered luminous Zen surfaces & back-glows — all strictly
+     (0,3,2) via :where(...) AND scoped away from Zia (:root:not([data-zao-zia="true"])) so
+     Zia's tinted folder card, border, shine, hover, active & drag styling NEVER suffer an
+     inner 2px double-pill overlay:
+     rest < open < rest-active < collapsed-active < hover < active-hover < press < drop-into < selected < drag. */
+  :where(:root:not([data-zao-zia="true"])) &:where(:not([collapsed])) > .tab-group-label-container::before {
+    background-color: var(--zao-folder-surface-open) !important;
+    box-shadow: var(--zao-folder-glow-open) !important;
+  }
+
+  :where(:root:not([data-zao-zia="true"])) &:where([data-zao-has-selected="true"], [hasactivetab]) > .tab-group-label-container::before {
     background-color: var(--zao-folder-surface-active-soft) !important;
     box-shadow: var(--zao-folder-glow-soft) !important;
   }
 
-  &:where([collapsed][data-zao-has-selected="true"], [collapsed][hasactivetab]) > .tab-group-label-container::before {
+  :where(:root:not([data-zao-zia="true"])) &:where([collapsed][data-zao-has-selected="true"], [collapsed][hasactivetab]) > .tab-group-label-container::before {
     background-color: var(--zao-folder-surface-active-collapsed) !important;
     box-shadow: var(--zao-folder-glow-soft) !important;
   }
 
-  & > .tab-group-label-container:where(:hover)::before {
+  :where(:root:not([data-zao-zia="true"])) & > .tab-group-label-container:where(:hover)::before {
     background-color: var(--zao-folder-surface-hover) !important;
     box-shadow: var(--zao-folder-glow-hover) !important;
   }
 
-  &:where([data-zao-has-selected="true"], [hasactivetab]) > .tab-group-label-container:where(:hover)::before {
+  :where(:root:not([data-zao-zia="true"])) &:where([data-zao-has-selected="true"], [hasactivetab]) > .tab-group-label-container:where(:hover)::before {
     background-color: var(--zao-folder-surface-active) !important;
     box-shadow: var(--zao-folder-glow-active) !important;
   }
 
-  & > .tab-group-label-container:where(:active:not(:has(.zao-folder-rename-input)))::before {
+  :where(:root:not([data-zao-zia="true"])) & > .tab-group-label-container:where(:active:not(:has(.zao-folder-rename-input)))::before {
     background-color: var(--zao-folder-surface-active) !important;
     box-shadow: var(--zao-folder-glow-active) !important;
   }
 
-  & > .tab-group-label-container:where(.zen-drop-target[dragover]:not([data-zao-edge-reorder]):not([zia-drop-slot]))::before {
+  :where(:root:not([data-zao-zia="true"])) & > .tab-group-label-container:where(.zen-drop-target[dragover]:not([data-zao-edge-reorder]):not([zia-drop-slot]))::before {
     background-color: light-dark(
-      color-mix(in srgb, var(--atg-folder-tint) 14%, rgba(255, 255, 255, 0.72)),
-      color-mix(in srgb, var(--atg-folder-tint) 22%, rgba(255, 255, 255, 0.14))
+      color-mix(in srgb, var(--atg-folder-tint) 16%, rgba(255, 255, 255, 0.72)),
+      color-mix(in srgb, var(--atg-folder-tint) 24%, rgba(255, 255, 255, 0.12))
     ) !important;
-    box-shadow:
-      inset 0 0 0 1.5px color-mix(in srgb, var(--atg-folder-tint) 72%, transparent),
-      0 0 16px -2px color-mix(in srgb, var(--atg-folder-tint) 42%, transparent) !important;
+    box-shadow: var(--zao-folder-glow-drop) !important;
   }
 
-  &:where([selected], [drag-image], [data-zao-dragging-folder="true"]) > .tab-group-label-container::before {
+  :where(:root:not([data-zao-zia="true"])) &:where([selected]) > .tab-group-label-container::before {
     background-color: var(--zao-folder-surface-active) !important;
     box-shadow: var(--zao-folder-glow-active) !important;
   }
 
-  &:where([drag-image]) > .tab-group-label-container::before {
+  :where(:root:not([data-zao-zia="true"])) &:where([drag-image], [data-zao-dragging-folder="true"]) > .tab-group-label-container::before {
+    background-color: var(--zao-folder-surface-drag) !important;
+    box-shadow: var(--zao-folder-glow-drag) !important;
+  }
+
+  :where(:root:not([data-zao-zia="true"])) &:where([drag-image]) > .tab-group-label-container::before {
     border-radius: calc(var(--border-radius-medium, 14px) / var(--zen-squircle-value, 1.3)) !important;
   }
 }
@@ -358,7 +445,7 @@ tab-group[atg-folder-look]:not([split-view-group]) > .tab-group-container > tab-
   margin-inline-start: 10px;
 }
 
-/* ---- Q7 Jitter-free GPU-composited tab-count pill on collapsed folders ---- */
+/* ---- Q7 Jitter-free GPU-composited tab-count pill on collapsed standalone folders ---- */
 .zao-folder-tab-count {
   display: none;
   flex: 0 0 auto;
@@ -373,14 +460,17 @@ tab-group[atg-folder-look]:not([split-view-group]) > .tab-group-container > tab-
   font-weight: 600;
   line-height: 1;
   font-variant-numeric: tabular-nums;
-  color: color-mix(in srgb, var(--toolbar-color, currentColor) 74%, transparent);
-  background: color-mix(in srgb, var(--toolbar-color, currentColor) 10%, transparent);
-  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--toolbar-color, currentColor) 10%, transparent);
+  color: color-mix(in srgb, var(--atg-folder-tint, var(--toolbar-color, currentColor)) 26%, var(--toolbar-color, currentColor));
+  background: light-dark(
+    color-mix(in srgb, var(--atg-folder-tint, currentColor) 12%, rgba(0, 0, 0, 0.05)),
+    color-mix(in srgb, var(--atg-folder-tint, currentColor) 18%, rgba(255, 255, 255, 0.08))
+  );
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--atg-folder-tint, currentColor) 22%, transparent);
   pointer-events: none;
   user-select: none;
 }
 
-:root[data-zao-folder-tab-count="true"][zen-sidebar-expanded="true"] tab-group[atg-folder-look][data-zao-tab-count]:not([data-zao-tab-count="0"]):not([split-view-group]) > .tab-group-label-container > .zao-folder-tab-count {
+:root[data-zao-folder-tab-count="true"][zen-sidebar-expanded="true"]:not([data-zao-zia="true"]) tab-group[atg-folder-look][data-zao-tab-count]:not([data-zao-tab-count="0"]):not([split-view-group]) > .tab-group-label-container > .zao-folder-tab-count {
   display: inline-flex;
   opacity: 0;
   transform: scale(0.82);
@@ -389,12 +479,12 @@ tab-group[atg-folder-look]:not([split-view-group]) > .tab-group-container > tab-
     transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-:root[data-zao-folder-tab-count="true"][zen-sidebar-expanded="true"] tab-group[atg-folder-look][collapsed][data-zao-tab-count]:not([data-zao-tab-count="0"]):not([split-view-group]) > .tab-group-label-container > .zao-folder-tab-count {
+:root[data-zao-folder-tab-count="true"][zen-sidebar-expanded="true"]:not([data-zao-zia="true"]) tab-group[atg-folder-look][collapsed][data-zao-tab-count]:not([data-zao-tab-count="0"]):not([split-view-group]) > .tab-group-label-container > .zao-folder-tab-count {
   opacity: 1;
   transform: scale(1);
 }
 
-:root[data-zao-folder-tab-count="true"][zen-sidebar-expanded="true"] tab-group[atg-folder-look] > .tab-group-label-container:has(.zao-folder-rename-input) > .zao-folder-tab-count {
+:root[data-zao-folder-tab-count="true"][zen-sidebar-expanded="true"]:not([data-zao-zia="true"]) tab-group[atg-folder-look] > .tab-group-label-container:has(.zao-folder-rename-input) > .zao-folder-tab-count {
   opacity: 0 !important;
   transform: scale(0.82);
 }
