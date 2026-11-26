@@ -11,7 +11,14 @@ export const SPRING_EASE =
 export const SETTLE_EASE =
   "linear(0, 0.015, 0.058, 0.123, 0.205, 0.298, 0.396, 0.494, 0.588, 0.674, 0.75, 0.816, 0.87, 0.913, 0.946, 0.97, 0.986, 0.995, 0.999, 1)";
 
+// Zen-aligned enter/exit curves & standard overlay timings.
 export const EASE_OUT_EXPO = "cubic-bezier(0.22, 1, 0.36, 1)";
+export const EASE_IN_EXIT = "cubic-bezier(0.4, 0, 1, 1)";
+export const OVERLAY_ENTER_MS = 180;
+export const OVERLAY_EXIT_MS = 150;
+
+const ACTIVE_SORT_ANIMATIONS = new WeakMap();
+const ACTIVE_OVERLAY_ANIMATIONS = new WeakMap();
 
 export const prefersReducedMotion = (win = globalThis.window) =>
   Boolean(win?.gReduceMotion || win?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
@@ -21,6 +28,39 @@ export const computeFlightDuration = (distPx, { min = 210, max = 420 } = {}) => 
   const dist = Number.isFinite(distPx) ? Math.max(0, distPx) : 0;
   const raw = Math.round(175 + Math.sqrt(dist) * 9);
   return Math.max(min, Math.min(max, raw));
+};
+
+const trackNodeAnimation = (registry, node, animation) => {
+  if (!node || !animation) return;
+  let set = registry.get(node);
+  if (!set) {
+    set = new Set();
+    registry.set(node, set);
+  }
+  set.add(animation);
+};
+
+const untrackNodeAnimation = (registry, node, animation) => {
+  const set = registry.get(node);
+  if (!set) return;
+  set.delete(animation);
+  if (set.size === 0) registry.delete(node);
+};
+
+export const cancelActiveSortAnimations = (node) => {
+  const set = node ? ACTIVE_SORT_ANIMATIONS.get(node) : null;
+  if (!set) return;
+  ACTIVE_SORT_ANIMATIONS.delete(node);
+  for (const animation of set) {
+    try { animation?.cancel?.(); } catch {}
+  }
+};
+
+export const cancelOverlayAnimation = (node) => {
+  const entry = node ? ACTIVE_OVERLAY_ANIMATIONS.get(node) : null;
+  if (!entry) return;
+  ACTIVE_OVERLAY_ANIMATIONS.delete(node);
+  entry.cancel();
 };
 
 /**
@@ -48,23 +88,45 @@ export const createPresentationScope = (
     dispose: () => {},
   };
 
+  const stopFrame = () => {
+    if (frame != null && typeof win?.cancelAnimationFrame === "function") {
+      try { win.cancelAnimationFrame(frame); } catch {}
+      frame = null;
+    }
+  };
+
   const cancel = () => {
     if (scope.cancelled) return;
     scope.cancelled = true;
+    stopFrame();
     resolveInterrupted();
   };
   scope.cancel = cancel;
 
   const effectiveSignal = signal !== undefined ? signal : win?._zaoSortSession?.controller?.signal;
+
+  // Short-circuit BEFORE attaching any DOM listeners if already aborted/closed/reduced-motion.
+  if (effectiveSignal?.aborted || win?.closed || prefersReducedMotion(win)) {
+    cancel();
+    scope.dispose = () => {
+      disposed = true;
+    };
+    return scope;
+  }
+
   const eventRoot = container || win?.document || null;
 
-  // Snapshot initial scroll offsets on known scrollers so tiny sub-4px layout
-  // adjustments do not abort the choreography while real user scroll does.
+  // Snapshot initial scroll offsets on known scrollers (including XUL
+  // arrowscrollbox's inner shadow `.scrollbox`) so sub-4px layout reflows
+  // do not abort the choreography while real user scroll does.
   const scrollOrigins = new WeakMap();
   const recordScrollOrigin = (el) => {
     if (!el || typeof el.scrollTop !== "number") return;
     if (!scrollOrigins.has(el)) {
       scrollOrigins.set(el, { top: el.scrollTop, left: el.scrollLeft || 0 });
+    }
+    if (el.scrollbox && el.scrollbox !== el) {
+      recordScrollOrigin(el.scrollbox);
     }
   };
   if (container) {
@@ -99,6 +161,10 @@ export const createPresentationScope = (
     }
   };
 
+  const onMotionChange = (event) => {
+    if (event?.matches !== false) cancel();
+  };
+
   const listeners = [];
   const listen = (target, name, handler) => {
     if (!target || typeof target.addEventListener !== "function") return;
@@ -121,10 +187,11 @@ export const createPresentationScope = (
 
   const motionQuery = win?.matchMedia?.("(prefers-reduced-motion: reduce)") || null;
   if (motionQuery && typeof motionQuery.addEventListener === "function") {
-    motionQuery.addEventListener("change", cancel);
+    motionQuery.addEventListener("change", onMotionChange);
   }
 
   const checkFrame = () => {
+    frame = null;
     if (scope.cancelled || disposed) return;
     if (win?.closed || (typeof checkActive === "function" && !checkActive())) {
       cancel();
@@ -135,9 +202,7 @@ export const createPresentationScope = (
     }
   };
 
-  if (effectiveSignal?.aborted || win?.closed || prefersReducedMotion(win)) {
-    cancel();
-  } else if (typeof win?.requestAnimationFrame === "function") {
+  if (typeof win?.requestAnimationFrame === "function") {
     frame = win.requestAnimationFrame(checkFrame);
   }
 
@@ -145,16 +210,13 @@ export const createPresentationScope = (
     if (disposed) return;
     disposed = true;
     cancel();
-    if (frame != null && typeof win?.cancelAnimationFrame === "function") {
-      win.cancelAnimationFrame(frame);
-      frame = null;
-    }
+    stopFrame();
     for (const [target, name, handler] of listeners) {
       try { target.removeEventListener(name, handler, true); } catch {}
     }
     listeners.length = 0;
     try { effectiveSignal?.removeEventListener?.("abort", cancel); } catch {}
-    try { motionQuery?.removeEventListener?.("change", cancel); } catch {}
+    try { motionQuery?.removeEventListener?.("change", onMotionChange); } catch {}
   };
 
   return scope;
@@ -163,11 +225,14 @@ export const createPresentationScope = (
 /**
  * Run a bounded WAAPI animation on `node`.
  * Captures the native Animation object directly from `node.animate(...)` for
- * deterministic `.finished` and `.cancel()` control, falling back to
+ * deterministic `.finished` and `.cancel()` control, cancelling any stale
+ * overlapping sort animation on the same node, and falling back to
  * `gZenUIManager.elementAnimate` only when `node.animate` is unavailable.
  */
 export const animateSortElement = async (win, node, frames, options = {}, interrupted = null, signal = null) => {
-  if (!node || win?.closed || signal?.aborted) return;
+  if (!node || win?.closed || signal?.aborted || prefersReducedMotion(win)) return;
+
+  cancelActiveSortAnimations(node);
 
   let directAnimation = null;
   let fallbackControls = [];
@@ -181,6 +246,7 @@ export const animateSortElement = async (win, node, frames, options = {}, interr
     let finished;
     if (typeof node.animate === "function") {
       directAnimation = node.animate(frames, options);
+      trackNodeAnimation(ACTIVE_SORT_ANIMATIONS, node, directAnimation);
       finished = directAnimation?.finished;
     } else {
       const helper = win?.gZenUIManager?.elementAnimate;
@@ -188,6 +254,9 @@ export const animateSortElement = async (win, node, frames, options = {}, interr
       const previous = new Set(node.getAnimations?.() || []);
       finished = helper.call(win.gZenUIManager, node, frames, options);
       fallbackControls = (node.getAnimations?.() || []).filter((animation) => !previous.has(animation));
+      for (const animation of fallbackControls) {
+        trackNodeAnimation(ACTIVE_SORT_ANIMATIONS, node, animation);
+      }
     }
 
     const racers = [
@@ -218,9 +287,112 @@ export const animateSortElement = async (win, node, frames, options = {}, interr
     if (onAbort && signal && typeof signal.removeEventListener === "function") {
       try { signal.removeEventListener("abort", onAbort); } catch {}
     }
-    try { directAnimation?.cancel?.(); } catch {}
+    if (directAnimation) {
+      untrackNodeAnimation(ACTIVE_SORT_ANIMATIONS, node, directAnimation);
+      try { directAnimation.cancel?.(); } catch {}
+    }
     for (const animation of fallbackControls) {
-      try { animation.cancel(); } catch {}
+      untrackNodeAnimation(ACTIVE_SORT_ANIMATIONS, node, animation);
+      try { animation.cancel?.(); } catch {}
     }
   }
+};
+
+/**
+ * Run a bounded, interruptible WAAPI enter/exit animation on an overlay node
+ * (modal, popover, toast, inline confirmation).
+ *
+ * When `keepFinalFrame` is true (exit animations), the final frame is held via
+ * `fill: "forwards"` until the caller removes the element and calls
+ * `cancelOverlayAnimation(node)` — eliminating any 1-frame flash before removal.
+ */
+export const animateOverlay = (
+  win,
+  node,
+  frames,
+  {
+    duration = OVERLAY_ENTER_MS,
+    delay = 0,
+    easing = EASE_OUT_EXPO,
+    keepFinalFrame = false,
+    signal = null,
+  } = {},
+) => {
+  if (!node || win?.closed || signal?.aborted || prefersReducedMotion(win) || typeof node.animate !== "function") {
+    return Promise.resolve();
+  }
+
+  cancelOverlayAnimation(node);
+
+  const safeDuration = Number.isFinite(duration) ? Math.max(0, duration) : OVERLAY_ENTER_MS;
+  const safeDelay = Number.isFinite(delay) ? Math.max(0, delay) : 0;
+
+  let anim = null;
+  try {
+    anim = node.animate(frames, {
+      duration: safeDuration,
+      delay: safeDelay,
+      easing,
+      fill: keepFinalFrame ? "forwards" : "both",
+    });
+  } catch {
+    return Promise.resolve();
+  }
+
+  if (!anim) return Promise.resolve();
+
+  const setTimer = typeof win?.setTimeout === "function" ? win.setTimeout.bind(win) : setTimeout;
+  const clearTimer = typeof win?.clearTimeout === "function" ? win.clearTimeout.bind(win) : clearTimeout;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+
+    const cleanupListeners = () => {
+      if (timer != null) {
+        clearTimer(timer);
+        timer = null;
+      }
+      if (signal && typeof signal.removeEventListener === "function") {
+        try { signal.removeEventListener("abort", onCancel); } catch {}
+      }
+    };
+
+    const finish = (cancelAnim) => {
+      if (settled) return;
+      settled = true;
+      cleanupListeners();
+      if (ACTIVE_OVERLAY_ANIMATIONS.get(node)?.anim === anim && (!keepFinalFrame || cancelAnim)) {
+        ACTIVE_OVERLAY_ANIMATIONS.delete(node);
+      }
+      if (cancelAnim) {
+        try { anim.cancel?.(); } catch {}
+      }
+      resolve();
+    };
+
+    const onCancel = () => finish(true);
+
+    ACTIVE_OVERLAY_ANIMATIONS.set(node, {
+      anim,
+      cancel: () => {
+        try { anim.cancel?.(); } catch {}
+        finish(true);
+      },
+    });
+
+    if (signal && typeof signal.addEventListener === "function") {
+      if (signal.aborted) {
+        finish(true);
+        return;
+      }
+      signal.addEventListener("abort", onCancel, { once: true });
+    }
+
+    timer = setTimer(() => finish(!keepFinalFrame), safeDelay + safeDuration + 90);
+    Promise.resolve(anim.finished).then(
+      () => finish(!keepFinalFrame),
+      () => finish(true),
+    );
+  });
 };

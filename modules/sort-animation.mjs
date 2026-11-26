@@ -9,6 +9,7 @@ import {
   SPRING_EASE,
 } from "./sort-motion.mjs";
 import { showToast } from "./ui-toast.mjs";
+import { getLocale } from "./i18n.mjs";
 
 const HTML = "http://www.w3.org/1999/xhtml";
 const SVG = "http://www.w3.org/2000/svg";
@@ -27,31 +28,55 @@ const readBounds = (element) => {
   };
 };
 
-const isInActiveWorkspace = (win, element) => {
-  const workspace = element.closest?.("zen-workspace");
-  return !workspace || workspace.id === win.gZenWorkspaces.activeWorkspace;
+const getCachedStyle = (win, element, styleCache) => {
+  if (!styleCache) return win.getComputedStyle(element);
+  if (styleCache.has(element)) return styleCache.get(element);
+  const style = win.getComputedStyle(element);
+  styleCache.set(element, style);
+  return style;
 };
 
-const visibleRect = (win, element, allowHidden = false, viewport = null, winWidth = win.innerWidth, winHeight = win.innerHeight) => {
+const isInActiveWorkspace = (win, element) => {
+  const workspace = element.closest?.("zen-workspace");
+  return !workspace || workspace.id === win.gZenWorkspaces?.activeWorkspace;
+};
+
+const visibleRect = (
+  win,
+  element,
+  allowHidden = false,
+  viewport = null,
+  winWidth = win.innerWidth,
+  winHeight = win.innerHeight,
+  styleCache = null,
+) => {
   if (!element?.isConnected || isSidebarCopy(element)) return null;
   // Hidden workspace strips can retain on-screen rectangles while clipping or
   // opacity hides them. They are background moves, never visible flight origins.
   if (!isInActiveWorkspace(win, element)) return null;
   const rect = readBounds(element);
   if (rect.width < 2 || rect.height < 2 || rect.bottom <= 0 || rect.top >= winHeight || rect.right <= 0 || rect.left >= winWidth) return null;
-  const style = win.getComputedStyle(element);
+  const style = getCachedStyle(win, element, styleCache);
   if (style.display === "none" || (!allowHidden && style.visibility === "hidden")) return null;
   if (viewport && (rect.bottom <= viewport.top || rect.top >= viewport.bottom || rect.right <= viewport.left || rect.left >= viewport.right)) return null;
   return { left: rect.left, top: rect.top, width: rect.width, height: Math.min(rect.height, 48) };
 };
 
-const elementRect = (win, node, allowHidden = false, viewport = null, winWidth = win.innerWidth, winHeight = win.innerHeight) => {
+const elementRect = (
+  win,
+  node,
+  allowHidden = false,
+  viewport = null,
+  winWidth = win.innerWidth,
+  winHeight = win.innerHeight,
+  styleCache = null,
+) => {
   let anchor = node.matches?.(GROUP_SELECTOR) ? groupHeader(node) : node;
-  let rect = visibleRect(win, anchor, allowHidden, viewport, winWidth, winHeight);
+  let rect = visibleRect(win, anchor, allowHidden, viewport, winWidth, winHeight, styleCache);
   let group = node.parentElement?.closest?.(GROUP_SELECTOR);
   while (!rect && group) {
     anchor = groupHeader(group);
-    rect = visibleRect(win, anchor, allowHidden, viewport, winWidth, winHeight);
+    rect = visibleRect(win, anchor, allowHidden, viewport, winWidth, winHeight, styleCache);
     group = group.parentElement?.closest?.(GROUP_SELECTOR);
   }
   return rect;
@@ -61,13 +86,13 @@ const elementRect = (win, node, allowHidden = false, viewport = null, winWidth =
  * Unclipped layout rect for a same-space target whose node or ancestor group
  * is currently scrolled outside the sidebar viewport.
  */
-const unclippedElementRect = (win, node) => {
+const unclippedElementRect = (win, node, styleCache = null) => {
   if (!node?.isConnected || isSidebarCopy(node) || !isInActiveWorkspace(win, node)) return null;
   let anchor = node.matches?.(GROUP_SELECTOR) ? groupHeader(node) : node;
   let group = node.parentElement?.closest?.(GROUP_SELECTOR);
   while (anchor) {
     if (anchor.isConnected) {
-      const style = win.getComputedStyle(anchor);
+      const style = getCachedStyle(win, anchor, styleCache);
       if (style.display !== "none") {
         const rect = readBounds(anchor);
         if (rect.width >= 2 && rect.height >= 2) return rect;
@@ -114,12 +139,12 @@ const createGhostIcon = (doc, entry) => {
   return createFallbackIconSvg(doc, entry.isGroup);
 };
 
-const captureEntryAppearance = (win, node, rect) => {
+const captureEntryAppearance = (win, node, rect, styleCache = null) => {
   if (!rect) return {};
   const isGroup = Boolean(node.matches?.(GROUP_SELECTOR));
   const anchor = isGroup ? groupHeader(node) : node;
-  const style = win.getComputedStyle(anchor);
-  const accent = isGroup ? win.getComputedStyle(node).getPropertyValue("--tab-group-color").trim() : "";
+  const style = getCachedStyle(win, anchor, styleCache);
+  const accent = isGroup ? getCachedStyle(win, node, styleCache).getPropertyValue("--tab-group-color").trim() : "";
   return {
     image: !isGroup ? (node.image || "") : "",
     isGroup,
@@ -131,22 +156,41 @@ const captureEntryAppearance = (win, node, rect) => {
   };
 };
 
-const collectSpaceAnchorRects = (win, winWidth, winHeight) => {
+const collectSpaceAnchorRects = (win, winWidth, winHeight, styleCache = null) => {
   const rects = new Map();
   for (const element of win.document.querySelectorAll("toolbarbutton[zen-workspace-id]")) {
     const id = element.getAttribute("zen-workspace-id");
     if (!id || rects.has(id)) continue;
-    const rect = visibleRect(win, element, false, null, winWidth, winHeight);
+    const rect = visibleRect(win, element, false, null, winWidth, winHeight, styleCache);
     if (rect) rects.set(id, rect);
   }
   return (id) => {
     if (!id) return null;
     if (rects.has(id)) return rects.get(id);
-    const indicator = win.gZenWorkspaces.workspaceElement?.(id)?.indicator;
-    const rect = indicator ? visibleRect(win, indicator, false, null, winWidth, winHeight) : null;
+    const indicator = win.gZenWorkspaces?.workspaceElement?.(id)?.indicator;
+    const rect = indicator ? visibleRect(win, indicator, false, null, winWidth, winHeight, styleCache) : null;
     rects.set(id, rect);
     return rect;
   };
+};
+
+const formatBackgroundSummary = (win, count, routes) => {
+  const de = getLocale(win) === "de";
+  const routeSuffix = routes.length ? `: ${routes.slice(0, 2).join(", ")}` : "";
+  if (de) {
+    return `${count} weitere Elemente${routeSuffix || " wurden einsortiert"}`;
+  }
+  return `${count} more ${count === 1 ? "item" : "items"}${routeSuffix || " sorted"}`;
+};
+
+const isDescendantOfAny = (node, ancestors) => {
+  if (!ancestors.size) return false;
+  let cur = node?.parentElement || null;
+  while (cur) {
+    if (ancestors.has(cur)) return true;
+    cur = cur.parentElement;
+  }
+  return false;
 };
 
 /** Native mutations plus a bounded, 3-beat presentation. Never clone live tab elements. */
@@ -162,27 +206,52 @@ export const animateSidebarChanges = async (
   }
 
   const explicit = Boolean(entries);
-  const activeSpaceId = win.gZenWorkspaces.activeWorkspace;
-  const activeSpaceEl = win.gZenWorkspaces.activeWorkspaceElement;
+  const activeSpaceId = win.gZenWorkspaces?.activeWorkspace;
+  const activeSpaceEl = win.gZenWorkspaces?.activeWorkspaceElement;
   const scrollbox = activeSpaceEl?.closest?.("arrowscrollbox") || activeSpaceEl?.querySelector?.("arrowscrollbox") || null;
 
+  const diagnostics = {
+    startedAt: Date.now(),
+    surface: "sidebar",
+    reducedMotion,
+    flyCount: 0,
+    layoutShiftCount: 0,
+    offscreenExitCount: 0,
+    backgroundCount: 0,
+    cancelled: false,
+    finished: false,
+  };
+  win.ZenTabSortingLastAnimation = diagnostics;
+
+  // Short-circuit pre-mutation measurements cleanly when motion is reduced or already aborted.
+  if (reducedMotion || win.closed || signal?.aborted) {
+    try {
+      return await mutate();
+    } finally {
+      diagnostics.cancelled = Boolean(signal?.aborted);
+      diagnostics.finished = true;
+      diagnostics.finishedAt = Date.now();
+    }
+  }
+
   // Read phase 1: batch ALL pre-mutation geometry & styles before ANY DOM write.
+  const styleCache1 = new Map();
   const winWidth1 = win.innerWidth;
   const winHeight1 = win.innerHeight;
   const viewport1 = scrollbox ? readBounds(scrollbox) : null;
 
-  const nodes = entries || [...win.gBrowser.tabs]
+  const nodes = entries || [...(win.gBrowser?.tabs || [])]
     .filter((node) => node.getAttribute("zen-workspace-id") === activeSpaceId && !isSidebarCopy(node))
     .map((node) => ({ node, label: node.getAttribute("label") || "Tab" }));
 
   const before = nodes.map((entry) => {
-    const rect = elementRect(win, entry.node, false, viewport1, winWidth1, winHeight1);
+    const rect = elementRect(win, entry.node, false, viewport1, winWidth1, winHeight1, styleCache1);
     return {
       ...entry,
       rect,
       parent: entry.node.parentElement,
       workspaceId: entry.fromWorkspaceId || entry.node.getAttribute("zen-workspace-id"),
-      ...captureEntryAppearance(win, entry.node, rect),
+      ...captureEntryAppearance(win, entry.node, rect, styleCache1),
     };
   });
 
@@ -190,20 +259,8 @@ export const animateSidebarChanges = async (
   const layout = [...(activeSpaceEl?.querySelectorAll(`tab, ${GROUP_SELECTOR}`) || [])]
     .filter((node) => !isSidebarCopy(node))
     .map((node) => (node.matches(GROUP_SELECTOR) ? groupHeader(node) : node))
-    .map((node) => ({ node, rect: visibleRect(win, node, false, viewport1, winWidth1, winHeight1) }))
+    .map((node) => ({ node, rect: visibleRect(win, node, false, viewport1, winWidth1, winHeight1, styleCache1) }))
     .filter(({ rect }) => rect);
-
-  const diagnostics = {
-    startedAt: Date.now(),
-    surface: "sidebar",
-    reducedMotion,
-    flyCount: 0,
-    offscreenExitCount: 0,
-    backgroundCount: 0,
-    cancelled: false,
-    finished: false,
-  };
-  win.ZenTabSortingLastAnimation = diagnostics;
 
   const hidden = new Set();
   const hide = (node) => {
@@ -222,32 +279,46 @@ export const animateSidebarChanges = async (
   let scope = null;
   const prepared = new Map();
 
-  const ensureUnclippedLayer = () => {
-    if (unclippedLayer) return unclippedLayer;
-    unclippedLayer = win.document.createElementNS(HTML, "div");
-    unclippedLayer.className = "zao-sort-animation-layer";
-    unclippedLayer.setAttribute("data-zao-animation", "true");
-    unclippedLayer.setAttribute("aria-hidden", "true");
-    win.document.documentElement.appendChild(unclippedLayer);
+  const createLayerNode = (extraClass = "") => {
+    const layer = win.document.createElementNS(HTML, "div");
+    layer.className = extraClass
+      ? `zao-sort-animation-layer ${extraClass}`
+      : "zao-sort-animation-layer";
+    layer.setAttribute("data-zao-animation", "true");
+    layer.setAttribute("aria-hidden", "true");
+    return layer;
+  };
+
+  const ensureUnclippedLayer = (attachNow = true) => {
+    if (!unclippedLayer) unclippedLayer = createLayerNode();
+    if (attachNow && !unclippedLayer.isConnected) {
+      win.document.documentElement.appendChild(unclippedLayer);
+    }
     return unclippedLayer;
   };
 
-  const ensureClippedLayer = (viewport, winW, winH) => {
-    if (!viewport) return ensureUnclippedLayer();
-    if (!clippedLayer) {
-      clippedLayer = win.document.createElementNS(HTML, "div");
-      clippedLayer.className = "zao-sort-animation-layer zao-sort-animation-layer-clipped";
-      clippedLayer.setAttribute("data-zao-animation", "true");
-      clippedLayer.setAttribute("aria-hidden", "true");
-      win.document.documentElement.appendChild(clippedLayer);
-    }
+  const ensureClippedLayer = (viewport, winW, winH, attachNow = true) => {
+    if (!viewport) return ensureUnclippedLayer(attachNow);
+    if (!clippedLayer) clippedLayer = createLayerNode("zao-sort-animation-layer-clipped");
     // Clip strictly to vertical scrollbox bounds with small horizontal breathing room for shadow.
     const top = Math.max(0, Math.round(viewport.top));
     const bottom = Math.max(0, Math.round(winH - viewport.bottom));
     const left = Math.max(0, Math.round(viewport.left - 8));
     const right = Math.max(0, Math.round(winW - viewport.right - 8));
     clippedLayer.style.clipPath = `inset(${top}px ${right}px ${bottom}px ${left}px)`;
+    if (attachNow && !clippedLayer.isConnected) {
+      win.document.documentElement.appendChild(clippedLayer);
+    }
     return clippedLayer;
+  };
+
+  const attachLayers = () => {
+    if (clippedLayer && !clippedLayer.isConnected) {
+      win.document.documentElement.appendChild(clippedLayer);
+    }
+    if (unclippedLayer && !unclippedLayer.isConnected) {
+      win.document.documentElement.appendChild(unclippedLayer);
+    }
   };
 
   const createGhost = (entry, targetLayer) => {
@@ -289,20 +360,24 @@ export const animateSidebarChanges = async (
   };
 
   try {
-    if (!reducedMotion && explicit && !signal?.aborted) {
+    if (explicit && !signal?.aborted) {
       before.forEach(({ node }) => hide(node));
-      // Keep visible stand-ins at the origins while native moves/retries run.
+      // Build visible stand-ins into detached layer(s), then attach once to minimize reflows.
       for (const entry of before.filter(({ rect }) => rect).slice(0, MAX_GHOSTS)) {
         const isCross = Boolean(entry.toWorkspaceId && entry.toWorkspaceId !== entry.workspaceId);
-        const hostLayer = isCross ? ensureUnclippedLayer() : ensureClippedLayer(viewport1, winWidth1, winHeight1);
+        const hostLayer = isCross
+          ? ensureUnclippedLayer(false)
+          : ensureClippedLayer(viewport1, winWidth1, winHeight1, false);
         prepared.set(entry.node, createGhost(entry, hostLayer));
       }
+      attachLayers();
     }
 
     const result = await mutate();
-    if (reducedMotion || win.closed || signal?.aborted) return result;
+    if (win.closed || signal?.aborted || prefersReducedMotion(win)) return result;
 
     // Read phase 2: batch ALL post-mutation geometry & styles before ANY DOM writes.
+    const styleCache2 = new Map();
     const winWidth2 = win.innerWidth;
     const winHeight2 = win.innerHeight;
     const viewport2 = scrollbox?.isConnected ? readBounds(scrollbox) : null;
@@ -310,13 +385,18 @@ export const animateSidebarChanges = async (
     const changed = before.filter(({ node, parent, workspaceId, toWorkspaceId }) => node.isConnected &&
       (node.parentElement !== parent || node.getAttribute("zen-workspace-id") !== workspaceId) &&
       (!toWorkspaceId || node.getAttribute("zen-workspace-id") === toWorkspaceId));
-    if (!changed.length) return result;
 
     const changedSet = new Set(changed.map(({ node }) => node));
+    const changedGroups = new Set(
+      changed
+        .filter(({ node, isGroup }) => isGroup || node.matches?.(GROUP_SELECTOR))
+        .map(({ node }) => node),
+    );
+
     const layoutShifts = [];
     for (const { node, rect } of layout) {
-      if (changedSet.has(node) || changed.some((entry) => entry.node.contains(node))) continue;
-      const after = visibleRect(win, node, true, viewport2, winWidth2, winHeight2);
+      if (changedSet.has(node) || isDescendantOfAny(node, changedGroups)) continue;
+      const after = visibleRect(win, node, true, viewport2, winWidth2, winHeight2, styleCache2);
       if (!after || Math.abs(after.top - rect.top) + Math.abs(after.left - rect.left) < 1) continue;
       layoutShifts.push({ node, dx: rect.left - after.left, dy: rect.top - after.top });
     }
@@ -325,10 +405,14 @@ export const animateSidebarChanges = async (
     for (const group of activeSpaceEl?.querySelectorAll(GROUP_SELECTOR) || []) {
       if (isSidebarCopy(group) || existingGroups.has(group)) continue;
       const header = groupHeader(group);
-      if (visibleRect(win, header, true, viewport2, winWidth2, winHeight2)) newGroupHeaders.push(header);
+      if (visibleRect(win, header, true, viewport2, winWidth2, winHeight2, styleCache2)) {
+        newGroupHeaders.push(header);
+      }
     }
 
-    const getSpaceAnchorRect = collectSpaceAnchorRects(win, winWidth2, winHeight2);
+    if (!changed.length && !layoutShifts.length && !newGroupHeaders.length) return result;
+
+    const getSpaceAnchorRect = collectSpaceAnchorRects(win, winWidth2, winHeight2, styleCache2);
     const visible = changed.filter((entry) => entry.rect).slice(0, MAX_GHOSTS);
     const plannedMoves = [];
     const headerGlowMeta = new Map();
@@ -350,15 +434,15 @@ export const animateSidebarChanges = async (
         continue;
       }
 
-      const directRect = visibleRect(win, entry.node, true, viewport2, winWidth2, winHeight2);
-      const target = directRect || elementRect(win, entry.node, true, viewport2, winWidth2, winHeight2);
+      const directRect = visibleRect(win, entry.node, true, viewport2, winWidth2, winHeight2, styleCache2);
+      const target = directRect || elementRect(win, entry.node, true, viewport2, winWidth2, winHeight2, styleCache2);
       if (target) {
         const destGroup = entry.node.parentElement?.closest?.(GROUP_SELECTOR) || null;
         const destHeader = destGroup ? groupHeader(destGroup) : null;
         if (destHeader && destGroup && !headerGlowMeta.has(destHeader)) {
-          const headerRect = visibleRect(win, destHeader, true, viewport2, winWidth2, winHeight2);
+          const headerRect = visibleRect(win, destHeader, true, viewport2, winWidth2, winHeight2, styleCache2);
           if (headerRect) {
-            const accent = win.getComputedStyle(destGroup).getPropertyValue("--tab-group-color").trim();
+            const accent = getCachedStyle(win, destGroup, styleCache2).getPropertyValue("--tab-group-color").trim();
             headerGlowMeta.set(destHeader, { rect: headerRect, accent, arrivalDelay: Infinity });
           }
         }
@@ -374,7 +458,7 @@ export const animateSidebarChanges = async (
       }
 
       // Smooth off-screen exit: visible tab moved into a scrolled-out destination in the same space.
-      const rawTarget = unclippedElementRect(win, entry.node);
+      const rawTarget = unclippedElementRect(win, entry.node, styleCache2);
       if (rawTarget && (rawTarget.bottom <= clipTop || rawTarget.top >= clipBottom)) {
         const toTop = rawTarget.bottom <= clipTop;
         const exitTarget = {
@@ -401,12 +485,12 @@ export const animateSidebarChanges = async (
     let backgroundRoutes = [];
     let backgroundAnchor = null;
     if (diagnostics.backgroundCount > 0) {
-      const spaceNames = new Map((win.gZenWorkspaces.getWorkspaces?.() || []).map((space) => [space.uuid, space.name]));
+      const spaceNames = new Map((win.gZenWorkspaces?.getWorkspaces?.() || []).map((space) => [space.uuid, space.name]));
       backgroundRoutes = [...new Set(changed.filter((entry) => !entry.rect).map((entry) => {
         if (!entry.toWorkspaceId) return "";
         return `${spaceNames.get(entry.workspaceId) || "Space"} → ${spaceNames.get(entry.toWorkspaceId) || "Space"}`;
       }))].filter(Boolean);
-      backgroundAnchor = visibleRect(win, activeSpaceEl?.indicator, false, null, winWidth2, winHeight2);
+      backgroundAnchor = visibleRect(win, activeSpaceEl?.indicator, false, null, winWidth2, winHeight2, styleCache2);
     }
 
     // Create presentation scope right after mutations settle so user scroll/click/abort
@@ -417,12 +501,17 @@ export const animateSidebarChanges = async (
       return result;
     }
 
-    // Write phase: clean up unused prepared ghosts and launch 3-beat choreography.
+    // Write phase: clean up ANY prepared ghost or hidden node that will NOT fly
+    // (including changed nodes that fell back to backgroundCount or exceeded MAX_GHOSTS).
+    const plannedNodes = new Set(plannedMoves.map((move) => move.entry.node));
     for (const [node, ghost] of prepared) {
-      if (!changedSet.has(node)) {
+      if (!plannedNodes.has(node)) {
         ghost.remove();
-        unhide(node);
+        prepared.delete(node);
       }
+    }
+    for (const node of [...hidden]) {
+      if (!plannedNodes.has(node)) unhide(node);
     }
 
     const tasks = [];
@@ -430,6 +519,7 @@ export const animateSidebarChanges = async (
     // Beat 2 (lead): shift surviving siblings and reveal newly created folder headers immediately
     // so space opens ahead of incoming flights without overlap collisions.
     for (const shift of layoutShifts) {
+      diagnostics.layoutShiftCount++;
       const shiftDuration = Math.min(budget, computeFlightDuration(Math.hypot(shift.dx, shift.dy), { min: 200, max: 300 }));
       tasks.push(animateSortElement(win, shift.node, {
         transform: [`translate3d(${shift.dx}px, ${shift.dy}px, 0)`, "translate3d(0, 0, 0)"],
@@ -446,13 +536,18 @@ export const animateSidebarChanges = async (
     // Beat 1 & Beat 3: elevate moving tabs into clipped/unclipped layers and cross-fade
     // destination nodes in lockstep with ghost fade-out (eliminating 72%-100% blink).
     const baseFlightDelay = (layoutShifts.length > 0 || newGroupHeaders.length > 0) ? 28 : 0;
-    const flightStagger = Math.min(20, Math.max(0, Math.min(180, budget - 260) / Math.max(1, plannedMoves.length - 1)));
+    const maxStaggerWindow = Math.min(220, Math.max(0, budget - baseFlightDelay - 240));
+    const flightStagger = plannedMoves.length > 1
+      ? Math.min(22, maxStaggerWindow / (plannedMoves.length - 1))
+      : 0;
 
+    // Build any newly needed ghosts on detached layer(s) before attaching once.
+    const preparedGhosts = [];
     for (const [index, move] of plannedMoves.entries()) {
-      const { entry, crossSpace, target, landingNode, destHeader, offscreenExit } = move;
+      const { entry, crossSpace } = move;
       const hostLayer = crossSpace
-        ? ensureUnclippedLayer()
-        : ensureClippedLayer(viewport2, winWidth2, winHeight2);
+        ? ensureUnclippedLayer(false)
+        : ensureClippedLayer(viewport2, winWidth2, winHeight2, false);
 
       let ghost = prepared.get(entry.node);
       if (ghost) {
@@ -460,6 +555,15 @@ export const animateSidebarChanges = async (
       } else {
         ghost = createGhost(entry, hostLayer);
       }
+      // Cross-space flights target the workspace icon's CENTER, so scale around center
+      // rather than left-center (which would pull the shrinking ghost off-target).
+      ghost.style.transformOrigin = crossSpace ? "center center" : "";
+      preparedGhosts.push({ index, move, ghost });
+    }
+    attachLayers();
+
+    for (const { index, move, ghost } of preparedGhosts) {
+      const { entry, crossSpace, target, landingNode, destHeader, offscreenExit } = move;
 
       const dx = crossSpace
         ? target.left + target.width / 2 - entry.rect.left - entry.rect.width / 2
@@ -468,22 +572,21 @@ export const animateSidebarChanges = async (
         ? target.top + target.height / 2 - entry.rect.top - entry.rect.height / 2
         : target.top - entry.rect.top;
       const dist = Math.hypot(dx, dy);
-      const duration = Math.min(
-        budget,
-        computeFlightDuration(dist, offscreenExit ? { min: 190, max: 300 } : { min: 210, max: 420 }),
-      );
-      const delay = baseFlightDelay + Math.min(index, 12) * flightStagger;
+      const delay = Math.round(baseFlightDelay + index * flightStagger);
+      const rawDuration = computeFlightDuration(dist, offscreenExit ? { min: 190, max: 300 } : { min: 210, max: 420 });
+      const remainingBudget = Math.max(120, budget - delay);
+      const duration = Math.min(rawDuration, remainingBudget);
 
       if (offscreenExit) {
         unhide(entry.node);
         diagnostics.offscreenExitCount++;
         diagnostics.flyCount++;
         tasks.push(
-          animateSortElement(win, ghost, {
-            transform: ["translate3d(0, 0, 0) scale(1)", `translate3d(${dx}px, ${dy}px, 0) scale(0.95)`],
-            opacity: [1, 0.85, 0],
-            offset: [0, 0.65, 1],
-          }, { duration, delay, easing: SETTLE_EASE, fill: "both" }, scope.interrupted, signal)
+          animateSortElement(win, ghost, [
+            { transform: "translate3d(0, 0, 0) scale(1)", opacity: 1, offset: 0 },
+            { opacity: 0.85, offset: 0.65 },
+            { transform: `translate3d(${dx}px, ${dy}px, 0) scale(0.95)`, opacity: 0, offset: 1 },
+          ], { duration, delay, easing: SETTLE_EASE, fill: "both" }, scope.interrupted, signal)
             .finally(() => ghost.remove()),
         );
         continue;
@@ -493,11 +596,11 @@ export const animateSidebarChanges = async (
         hide(entry.node);
         diagnostics.flyCount++;
         tasks.push(
-          animateSortElement(win, ghost, {
-            transform: ["translate3d(0, 0, 0) scale(1)", `translate3d(${dx}px, ${dy}px, 0) scale(0.28)`],
-            opacity: [1, 0.92, 0],
-            offset: [0, 0.72, 1],
-          }, { duration, delay, easing: SETTLE_EASE, fill: "both" }, scope.interrupted, signal)
+          animateSortElement(win, ghost, [
+            { transform: "translate3d(0, 0, 0) scale(1)", opacity: 1, offset: 0 },
+            { opacity: 0.92, offset: 0.72 },
+            { transform: `translate3d(${dx}px, ${dy}px, 0) scale(0.28)`, opacity: 0, offset: 1 },
+          ], { duration, delay, easing: SETTLE_EASE, fill: "both" }, scope.interrupted, signal)
             .finally(() => {
               ghost.remove();
               unhide(entry.node);
@@ -514,23 +617,34 @@ export const animateSidebarChanges = async (
       if (landingNode) {
         // Start landing WAAPI with fill:"both" (opacity 0 from 0%..72%, crossfading to 1 at 100%)
         // and remove data-zao-in-flight immediately so the node is visible during the 72%-100% blend.
-        const landingTask = animateSortElement(win, landingNode, {
-          opacity: [0, 0, 1],
-          transform: ["scale(0.97)", "scale(0.97)", "scale(1)"],
-          offset: [0, 0.72, 1],
-        }, { duration, delay, easing: SETTLE_EASE, fill: "both" }, scope.interrupted, signal);
+        const landingTask = animateSortElement(win, landingNode, [
+          { opacity: 0, transform: "scale(0.97)", offset: 0 },
+          { opacity: 0, transform: "scale(0.97)", offset: 0.72, easing: SETTLE_EASE },
+          { opacity: 1, transform: "scale(1)", offset: 1 },
+        ], { duration, delay, easing: SETTLE_EASE, fill: "both" }, scope.interrupted, signal);
         unhide(landingNode);
         tasks.push(landingTask);
       } else {
         hide(entry.node);
       }
 
+      // Flight uses SPRING_EASE to 72% arrival, then switches to zero-overshoot SETTLE_EASE
+      // for the 72%→100% fade-out so opacity blends smoothly with zero pulse.
       tasks.push(
-        animateSortElement(win, ghost, {
-          transform: ["translate3d(0, 0, 0) scale(1)", `translate3d(${dx}px, ${dy}px, 0) scale(${scaleX}, ${scaleY})`],
-          opacity: [1, 0.92, 0],
-          offset: [0, 0.72, 1],
-        }, { duration, delay, easing: SPRING_EASE, fill: "both" }, scope.interrupted, signal)
+        animateSortElement(win, ghost, [
+          { transform: "translate3d(0, 0, 0) scale(1)", opacity: 1, offset: 0, easing: SPRING_EASE },
+          {
+            transform: `translate3d(${dx}px, ${dy}px, 0) scale(${scaleX}, ${scaleY})`,
+            opacity: 0.92,
+            offset: 0.72,
+            easing: SETTLE_EASE,
+          },
+          {
+            transform: `translate3d(${dx}px, ${dy}px, 0) scale(${scaleX}, ${scaleY})`,
+            opacity: 0,
+            offset: 1,
+          },
+        ], { duration, delay, fill: "both" }, scope.interrupted, signal)
           .finally(() => {
             ghost.remove();
             if (!landingNode) unhide(entry.node);
@@ -549,6 +663,8 @@ export const animateSidebarChanges = async (
     // Subtle 240ms composited arrival glow on destination folder headers.
     for (const meta of headerGlowMeta.values()) {
       if (!Number.isFinite(meta.arrivalDelay)) continue;
+      const glowDelay = Math.min(meta.arrivalDelay, Math.max(0, budget - 160));
+      const glowDuration = Math.min(240, Math.max(120, budget - glowDelay));
       const hostLayer = ensureClippedLayer(viewport2, winWidth2, winHeight2);
       const glow = createArrivalGlow(hostLayer, meta.rect, meta.accent);
       tasks.push(
@@ -556,14 +672,14 @@ export const animateSidebarChanges = async (
           opacity: [0, 0.95, 0],
           transform: ["scale(0.985)", "scale(1)", "scale(1.005)"],
           offset: [0, 0.35, 1],
-        }, { duration: 240, delay: meta.arrivalDelay, easing: SETTLE_EASE, fill: "both" }, scope.interrupted, signal)
+        }, { duration: glowDuration, delay: glowDelay, easing: SETTLE_EASE, fill: "both" }, scope.interrupted, signal)
           .finally(() => glow.remove()),
       );
     }
 
     // Route background-move summary cleanly via callback or toast (>=2200ms visible).
     if (diagnostics.backgroundCount > 0) {
-      const summaryMessage = `${diagnostics.backgroundCount} weitere Elemente${backgroundRoutes.length ? `: ${backgroundRoutes.slice(0, 2).join(", ")}` : " wurden einsortiert"}`;
+      const summaryMessage = formatBackgroundSummary(win, diagnostics.backgroundCount, backgroundRoutes);
       if (typeof onBackgroundSummary === "function") {
         try {
           onBackgroundSummary({

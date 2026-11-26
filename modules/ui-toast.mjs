@@ -2,17 +2,23 @@
 //
 // Displays a non-intrusive, floating toast banner directly inside the active
 // Zen Browser window, with accessible status/alert roles, optional action
-// button (Cancel / Undo), and a live { update, dismiss } handle.
+// button (Cancel / Undo), hover + keyboard focus auto-dismiss pause, smooth
+// FLIP stack repositioning on insert/exit, and a live { update, dismiss } handle.
 //
 // Falls back to nsIAlertsService and console logging when DOM toast insertion
 // is not available (e.g. background contexts or Node test harnesses).
 
 import { LOG, HTML_NS } from "./config.mjs";
+import { animateSortElement, prefersReducedMotion, SETTLE_EASE } from "./sort-motion.mjs";
 
 const DEFAULT_TOAST_DURATION_MS = 5500;
 const MAX_VISIBLE_TOASTS = 3;
 const DISMISS_ANIMATION_MS = 220;
+const REDUCED_MOTION_DISMISS_MS = 130;
+const STACK_FLIP_MS = 200;
 const SVG_NS = "http://www.w3.org/2000/svg";
+
+const UNLOAD_HANDLERS = new WeakMap();
 
 const NOOP_HANDLE = Object.freeze({
   update() {},
@@ -76,6 +82,59 @@ const resolveWindow = () => {
   return null;
 };
 
+const snapshotSiblingTops = (container, exclude = null) => {
+  const tops = new Map();
+  if (!container?.children?.length) return tops;
+  for (const child of container.children) {
+    if (child === exclude || !child?.isConnected) continue;
+    const rect = child.getBoundingClientRect?.();
+    if (rect && Number.isFinite(rect.top)) {
+      tops.set(child, rect.top);
+    }
+  }
+  return tops;
+};
+
+const animateToastStackFlip = (win, beforeTops) => {
+  if (!beforeTops || beforeTops.size === 0 || win?.closed || prefersReducedMotion(win)) return;
+  for (const [node, beforeTop] of beforeTops) {
+    if (!node?.isConnected) continue;
+    const rect = node.getBoundingClientRect?.();
+    if (!rect || !Number.isFinite(rect.top)) continue;
+    const dy = Math.round(beforeTop - rect.top);
+    if (Math.abs(dy) < 1) continue;
+    void animateSortElement(
+      win,
+      node,
+      { transform: [`translate3d(0, ${dy}px, 0)`, "translate3d(0, 0, 0)"] },
+      { duration: STACK_FLIP_MS, easing: SETTLE_EASE, fill: "both" },
+    );
+  }
+};
+
+const attachUnloadCleanup = (win) => {
+  if (!win || typeof win.addEventListener !== "function" || UNLOAD_HANDLERS.has(win)) return;
+  const onUnload = () => {
+    UNLOAD_HANDLERS.delete(win);
+    const container = win.document?.getElementById?.("zao-toast-container");
+    if (!container) return;
+    for (const child of [...container.children]) {
+      if (typeof child?._zaoDismiss === "function") child._zaoDismiss({ immediate: true });
+      else try { child.remove(); } catch {}
+    }
+    try { container.remove(); } catch {}
+  };
+  UNLOAD_HANDLERS.set(win, onUnload);
+  win.addEventListener("unload", onUnload, { once: true });
+};
+
+const detachUnloadCleanup = (win) => {
+  const onUnload = win ? UNLOAD_HANDLERS.get(win) : null;
+  if (!onUnload) return;
+  UNLOAD_HANDLERS.delete(win);
+  try { win.removeEventListener?.("unload", onUnload); } catch {}
+};
+
 /**
  * Display an in-browser toast notification.
  *
@@ -85,7 +144,7 @@ const resolveWindow = () => {
  * @param {number} [options.duration=5500]  Pass 0 or Infinity for persistent toasts.
  * @param {Window} [options.targetWindow]
  * @param {{ label: string, onClick: (handle: object) => void, keepOpen?: boolean }} [options.action]
- * @returns {{ update: (msg?: string, opts?: object) => void, dismiss: () => void }}
+ * @returns {{ update: (msg?: string, opts?: object) => void, dismiss: (opts?: { immediate?: boolean }) => void }}
  */
 export const showToast = (
   message,
@@ -109,6 +168,7 @@ export const showToast = (
         const root = doc.body || doc.documentElement;
         root.appendChild(container);
       }
+      attachUnloadCleanup(win);
 
       // Cap simultaneous visible toasts at MAX_VISIBLE_TOASTS.
       const activeToasts = [...container.children].filter(
@@ -123,9 +183,13 @@ export const showToast = (
       let currentType = type;
       let currentDuration = duration;
       let dismissed = false;
+      let hovered = false;
+      let focused = false;
       let autoTimer = null;
       let exitTimer = null;
       let actionBtn = null;
+
+      const isPaused = () => hovered || focused;
 
       const toast = createHtmlElement(doc, "div");
       toast.className = `zao-toast zao-toast-${currentType}`;
@@ -155,25 +219,53 @@ export const showToast = (
         }
       };
 
-      const scheduleAutoDismiss = (ms) => {
-        clearAutoTimer();
-        if (dismissed || !Number.isFinite(ms) || ms <= 0) return;
-        autoTimer = setTimer(removeToast, ms);
+      const clearExitTimer = () => {
+        if (exitTimer != null) {
+          clearTimer(exitTimer);
+          exitTimer = null;
+        }
       };
 
-      const removeToast = () => {
-        if (dismissed) return;
+      const scheduleAutoDismiss = (ms) => {
+        clearAutoTimer();
+        if (dismissed || isPaused() || !Number.isFinite(ms) || ms <= 0) return;
+        autoTimer = setTimer(() => removeToast(), ms);
+      };
+
+      const finalizeRemoval = (animateSiblings = true) => {
+        clearExitTimer();
+        const beforeTops = animateSiblings && !win.closed
+          ? snapshotSiblingTops(container, toast)
+          : null;
+        try { toast.remove(); } catch {}
+        if (beforeTops) animateToastStackFlip(win, beforeTops);
+        if (container && container.children.length === 0) {
+          try { container.remove(); } catch {}
+          detachUnloadCleanup(win);
+        }
+      };
+
+      const removeToast = ({ immediate = false } = {}) => {
+        if (dismissed) {
+          if (immediate) finalizeRemoval(false);
+          return;
+        }
         dismissed = true;
         clearAutoTimer();
-        if (!toast.isConnected) return;
-        toast.classList.add("zao-toast-dismissing");
-        exitTimer = setTimer(() => {
-          exitTimer = null;
-          try { toast.remove(); } catch {}
+        if (!toast.isConnected) {
           if (container && container.children.length === 0) {
             try { container.remove(); } catch {}
+            detachUnloadCleanup(win);
           }
-        }, DISMISS_ANIMATION_MS);
+          return;
+        }
+        toast.classList.add("zao-toast-dismissing");
+        if (immediate || win.closed) {
+          finalizeRemoval(false);
+          return;
+        }
+        const exitMs = prefersReducedMotion(win) ? REDUCED_MOTION_DISMISS_MS : DISMISS_ANIMATION_MS;
+        exitTimer = setTimer(() => finalizeRemoval(true), exitMs);
       };
 
       const setAction = (nextAction) => {
@@ -224,18 +316,36 @@ export const showToast = (
         removeToast();
       });
 
-      toast.addEventListener("mouseenter", () => {
-        if (dismissed) return;
-        clearAutoTimer();
-      });
-      toast.addEventListener("mouseleave", () => {
-        if (dismissed) return;
+      const resumeAfterPause = () => {
+        if (dismissed || isPaused()) return;
         if (Number.isFinite(currentDuration) && currentDuration > 0) {
           scheduleAutoDismiss(Math.min(currentDuration, 2500));
         }
+      };
+
+      toast.addEventListener("mouseenter", () => {
+        if (dismissed) return;
+        hovered = true;
+        clearAutoTimer();
+      });
+      toast.addEventListener("mouseleave", () => {
+        hovered = false;
+        resumeAfterPause();
+      });
+      toast.addEventListener("focusin", () => {
+        if (dismissed) return;
+        focused = true;
+        clearAutoTimer();
+      });
+      toast.addEventListener("focusout", (e) => {
+        if (e?.relatedTarget && toast.contains?.(e.relatedTarget)) return;
+        focused = false;
+        resumeAfterPause();
       });
 
+      const beforeInsertTops = !win.closed ? snapshotSiblingTops(container) : null;
       container.appendChild(toast);
+      if (beforeInsertTops) animateToastStackFlip(win, beforeInsertTops);
       scheduleAutoDismiss(currentDuration);
 
       console.log(`${LOG} toast: ${message}`);
