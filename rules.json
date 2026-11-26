@@ -1,0 +1,4 @@
+{
+  "_comment": "Optional Pass 1 domain rules (disabled by default in JEV mode). Empty by default so no deterministic domain rules are pre-saved.",
+  "rules": []
+}

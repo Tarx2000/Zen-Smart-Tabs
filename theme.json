@@ -1,0 +1,37 @@
+{
+  "id": "zen-smart-tabs",
+  "name": "Zen Smart Tabs",
+  "description": "Smart rule-first & AI tab organization for Zen Browser with native-feel animated folders and configurable multi-provider support.",
+  "homepage": "https://github.com/Tarx2000/Zen-Smart-Tabs",
+  "supportsUnload": false,
+  "style": {
+    "chrome": "userChrome.css"
+  },
+  "scripts": {
+    "auto-organize.uc.mjs": {
+      "include": [
+        "chrome://browser/content/browser.xhtml",
+        "about:preferences*",
+        "chrome://browser/content/preferences/preferences.xhtml*"
+      ]
+    }
+  },
+  "readme": "https://raw.githubusercontent.com/Tarx2000/Zen-Smart-Tabs/main/README.md",
+  "image": "https://raw.githubusercontent.com/Tarx2000/Zen-Smart-Tabs/main/assets/image.png",
+  "author": "Tarx2000 (inspired by Zen Tab Sorting, OpenTabSort Zen & Zen Tab Wand)",
+  "ai": "yes",
+  "version": "1.16.0",
+  "preferences": "preferences.json",
+  "tags": [
+    "Tabs",
+    "Tab Groups",
+    "Productivity",
+    "AI",
+    "Ollama"
+  ],
+  "createdAt": "2026-05-15",
+  "updatedAt": "2026-11-26",
+  "fork": [
+    "zen"
+  ]
+}
