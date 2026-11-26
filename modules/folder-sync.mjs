@@ -268,6 +268,8 @@ export const nestGroupUnder = (
   { win = globalThis.window, save = true, sync = true, savedParents = null } = {},
 ) => {
   try {
+    // Folder-into-folder nesting is strictly disallowed during drag-and-drop.
+    if (win?._zaoGroupDrag?.getActiveDrag?.()) return false;
     if (!isPlainTabGroup(group) || !isPlainTabGroup(parentGroup)) return false;
 
     const getGroupById = (id) => {
@@ -335,6 +337,7 @@ export const unnestGroup = (
     const move = () => {
       rootContainer.insertBefore(group, insertBefore);
       group.removeAttribute?.(PARENT_ATTR);
+      group.removeAttribute?.("data-zao-parent-id");
     };
 
     if (typeof win?.gBrowser?.zenHandleTabMove === "function" && group.tabs?.length) {
@@ -353,6 +356,53 @@ export const unnestGroup = (
     return true;
   } catch (e) {
     console.error(`${LOG} folder-sync unnestGroup error:`, e);
+    return false;
+  }
+};
+
+/**
+ * Relocate a folder (`tab-group` or `zen-folder`) directly before or after
+ * `outerFolder` so drag-and-drop can never leave a folder nested inside another.
+ */
+export const relocateFolderOutside = (
+  folder,
+  outerFolder,
+  { win = globalThis.window, before = false } = {},
+) => {
+  try {
+    if (!folder || !outerFolder || folder === outerFolder) return false;
+    if (typeof folder.contains === "function" && folder.contains(outerFolder)) return false;
+    const targetParent = outerFolder.parentElement || resolveRootTabContainer(outerFolder, win);
+    if (!targetParent) return false;
+
+    const move = () => {
+      if (before) {
+        if (typeof outerFolder.before === "function") {
+          outerFolder.before(folder);
+        } else {
+          targetParent.insertBefore(folder, outerFolder);
+        }
+      } else if (typeof outerFolder.after === "function") {
+        outerFolder.after(folder);
+      } else {
+        targetParent.insertBefore(folder, outerFolder.nextSibling || null);
+      }
+      folder.removeAttribute?.(PARENT_ATTR);
+      folder.removeAttribute?.("data-zao-parent-id");
+    };
+
+    if (typeof win?.gBrowser?.zenHandleTabMove === "function" && folder.tabs?.length) {
+      win.gBrowser.zenHandleTabMove(folder, move);
+    } else {
+      move();
+    }
+
+    win?.gBrowser?.tabContainer?._invalidateCachedTabs?.();
+    try { win?.document?.querySelector?.("zen-library")?.update?.(true); } catch {}
+    updateGroupVisibility(win);
+    return true;
+  } catch (e) {
+    console.error(`${LOG} folder-sync relocateFolderOutside error:`, e);
     return false;
   }
 };
@@ -709,9 +759,17 @@ export const setupFolderSync = (win = globalThis.window) => {
     };
   }
 
-  for (const evt of ["ZenWorkspaceChange", "TabGroupCreate", "TabGroupMoved", "TabMove"]) {
+  for (const evt of ["ZenWorkspaceChange", "TabGroupCreate", "TabMove"]) {
     listen(win, evt, scheduleVisibility, true);
   }
+  listen(win, "TabGroupMoved", (e) => {
+    const g = e?.target;
+    if (isPlainTabGroup(g) && !getDomParentGroup(g)) {
+      g.removeAttribute?.(PARENT_ATTR);
+      g.removeAttribute?.("data-zao-parent-id");
+    }
+    scheduleVisibility();
+  }, true);
   listen(win, "TabGroupUpdate", scheduleLabelReconcile, true);
   listen(win, "TabGroupRemoved", (e) => {
     const g = e?.target;
