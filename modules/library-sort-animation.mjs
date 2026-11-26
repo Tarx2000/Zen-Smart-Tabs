@@ -1,8 +1,11 @@
 import { GROUP_SELECTOR, groupHeader } from "./sidebar-elements.mjs";
 import {
   animateSortElement,
+  computeCrossSpaceDuration,
   computeFlightDuration,
+  computeStaggerStep,
   createPresentationScope,
+  EASE_OUT_EXPO,
   prefersReducedMotion,
   SETTLE_EASE,
   SPRING_EASE,
@@ -11,6 +14,9 @@ import {
 const HTML = "http://www.w3.org/1999/xhtml";
 const SVG = "http://www.w3.org/2000/svg";
 const MAX_PRESENTATIONS = 24;
+const LIBRARY_FLIGHT_MIN_MS = 480;
+const LIBRARY_FLIGHT_MAX_MS = 640;
+const LIBRARY_FLIGHT_STAGGER_MS = 80;
 
 export const activeLibrarySection = (win) => {
   const library = win.document.querySelector("zen-library");
@@ -263,22 +269,20 @@ export const animateLibraryChanges = async (
 
       for (const { row, dx, dy } of intraSpaceFlips) {
         diagnostics.flipCount++;
-        const duration = computeFlightDuration(Math.hypot(dx, dy), { min: 200, max: 340 });
+        const duration = computeFlightDuration(Math.hypot(dx, dy), { min: 300, max: 440, base: 250, scale: 9 });
         tasks.push(animateSortElement(win, row.node, {
           transform: [`translate3d(${dx}px, ${dy}px, 0)`, "translate3d(0, 0, 0)"],
         }, { duration, easing: SETTLE_EASE, fill: "both" }, scope.interrupted, signal));
       }
 
-      const incomingStagger = incoming.length > 1
-        ? Math.min(12, 96 / (incoming.length - 1))
-        : 0;
+      const incomingStagger = computeStaggerStep(incoming.length, { ideal: 45, maxWindow: 280 });
       for (const [idx, row] of incoming.entries()) {
         diagnostics.entranceCount++;
         const delay = Math.round(idx * incomingStagger);
         tasks.push(animateSortElement(win, row.node, {
-          transform: ["translate3d(0, 4px, 0)", "translate3d(0, 0, 0)"],
+          transform: ["translate3d(0, 8px, 0)", "translate3d(0, 0, 0)"],
           opacity: [0.65, 1],
-        }, { duration: 190, delay, easing: SETTLE_EASE, fill: "both" }, scope.interrupted, signal));
+        }, { duration: 320, delay, easing: SETTLE_EASE, fill: "both" }, scope.interrupted, signal));
       }
 
       if (flights.length) {
@@ -290,27 +294,43 @@ export const animateLibraryChanges = async (
         }));
         win.document.documentElement.appendChild(layer);
 
-        const flightStagger = flights.length > 1
-          ? Math.min(18, 180 / (flights.length - 1))
-          : 0;
+        const flightStagger = computeStaggerStep(flights.length, {
+          ideal: LIBRARY_FLIGHT_STAGGER_MS,
+          maxWindow: 480,
+        });
 
         for (const [index, { flight, ghost }] of flightEntries.entries()) {
           const dx = flight.target.rect.left - flight.origin.rect.left;
           const dy = flight.target.rect.top - flight.origin.rect.top;
+          const dist = Math.hypot(dx, dy);
           const scale = flight.origin.rect.width > 0
             ? Math.max(0.75, Math.min(1.25, flight.target.rect.width / flight.origin.rect.width))
             : 1;
-          const duration = computeFlightDuration(Math.hypot(dx, dy), { min: 220, max: 400 });
+          const midScale = Math.round(((1 + scale) * 0.5) * 1000) / 1000;
+          const arcLift = Math.min(28, Math.max(12, dist * 0.08));
+          const midX = Math.round(dx * 0.42);
+          const midY = Math.round(dy * 0.36 - arcLift);
+          const duration = computeCrossSpaceDuration(dist, {
+            min: LIBRARY_FLIGHT_MIN_MS,
+            max: LIBRARY_FLIGHT_MAX_MS,
+          });
           const delay = Math.round(index * flightStagger);
           diagnostics.flyCount++;
 
-          // Spring flight to 72% arrival, then zero-overshoot SETTLE_EASE crossfade.
+          // Deliberate arched flight: lift with SPRING_EASE, glide across cards with SETTLE_EASE,
+          // then crossfade cleanly into the destination copy.
           tasks.push(animateSortElement(win, ghost, [
             { transform: "translate3d(0, 0, 0) scale(1)", opacity: 0.96, offset: 0, easing: SPRING_EASE },
             {
+              transform: `translate3d(${midX}px, ${midY}px, 0) scale(${midScale}, 1.035)`,
+              opacity: 1,
+              offset: 0.36,
+              easing: SETTLE_EASE,
+            },
+            {
               transform: `translate3d(${dx}px, ${dy}px, 0) scale(${scale}, 1)`,
               opacity: 0.96,
-              offset: 0.72,
+              offset: 0.78,
               easing: SETTLE_EASE,
             },
             {
@@ -323,9 +343,34 @@ export const animateLibraryChanges = async (
 
           tasks.push(animateSortElement(win, flight.target.node, [
             { opacity: 0, transform: "scale(0.97)", offset: 0 },
-            { opacity: 0, transform: "scale(0.97)", offset: 0.72, easing: SETTLE_EASE },
+            { opacity: 0, transform: "scale(0.97)", offset: 0.78, easing: SETTLE_EASE },
             { opacity: 1, transform: "scale(1)", offset: 1 },
           ], { duration, delay, easing: SETTLE_EASE, fill: "both" }, scope.interrupted, signal));
+
+          // Subtle arrival glow on destination row inside the detached Library layer.
+          const glow = win.document.createElementNS(HTML, "div");
+          glow.className = "zao-arrival-glow";
+          glow.setAttribute("data-zao-library-arrival", "true");
+          Object.assign(glow.style, {
+            left: `${flight.target.rect.left}px`,
+            top: `${flight.target.rect.top}px`,
+            width: `${flight.target.rect.width}px`,
+            height: `${Math.max(24, flight.target.rect.height)}px`,
+          });
+          if (flight.origin.appearance?.accent) {
+            glow.style.setProperty("--zao-flight-accent", flight.origin.appearance.accent);
+          }
+          layer.appendChild(glow);
+          tasks.push(animateSortElement(win, glow, [
+            { opacity: 0, transform: "scale(0.98)", offset: 0, easing: EASE_OUT_EXPO },
+            { opacity: 0.9, transform: "scale(1.01)", offset: 0.38, easing: SETTLE_EASE },
+            { opacity: 0, transform: "scale(1.02)", offset: 1 },
+          ], {
+            duration: 280,
+            delay: Math.round(delay + duration * 0.74),
+            fill: "both",
+          }, scope.interrupted, signal)
+            .finally(() => glow.remove()));
         }
       }
 

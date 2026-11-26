@@ -17,17 +17,207 @@ export const EASE_IN_EXIT = "cubic-bezier(0.4, 0, 1, 1)";
 export const OVERLAY_ENTER_MS = 180;
 export const OVERLAY_EXIT_MS = 150;
 
+// Unhurried, observable Space-to-Space choreography timings.
+export const CROSS_SPACE_LIFT_MS = 200;
+export const CROSS_SPACE_FLIGHT_MIN_MS = 520;
+export const CROSS_SPACE_FLIGHT_MAX_MS = 680;
+export const CROSS_SPACE_STAGGER_MS = 90;
+export const SPACE_PULSE_MS = 290;
+
 const ACTIVE_SORT_ANIMATIONS = new WeakMap();
 const ACTIVE_OVERLAY_ANIMATIONS = new WeakMap();
 
 export const prefersReducedMotion = (win = globalThis.window) =>
   Boolean(win?.gReduceMotion || win?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
 
-/** Distance-adaptive flight duration: clamp(min, 175 + sqrt(dist) * 9, max). */
-export const computeFlightDuration = (distPx, { min = 210, max = 420 } = {}) => {
+/** Distance-adaptive flight duration: clamp(min, base + sqrt(dist) * scale, max). */
+export const computeFlightDuration = (
+  distPx,
+  { min = 210, max = 420, base = 175, scale = 9 } = {},
+) => {
   const dist = Number.isFinite(distPx) ? Math.max(0, distPx) : 0;
-  const raw = Math.round(175 + Math.sqrt(dist) * 9);
+  const raw = Math.round(base + Math.sqrt(dist) * scale);
   return Math.max(min, Math.min(max, raw));
+};
+
+/** Unhurried, distance-adaptive cross-Space flight duration (~520-680ms). */
+export const computeCrossSpaceDuration = (
+  distPx,
+  { min = CROSS_SPACE_FLIGHT_MIN_MS, max = CROSS_SPACE_FLIGHT_MAX_MS } = {},
+) => computeFlightDuration(distPx, { min, max, base: 460, scale: 8.5 });
+
+/** Gracefully bounded per-item stagger step so small waves breathe and large batches stay crisp. */
+export const computeStaggerStep = (
+  count,
+  { ideal = CROSS_SPACE_STAGGER_MS, maxWindow = 1600 } = {},
+) => {
+  if (!Number.isFinite(count) || count <= 1) return 0;
+  const windowMs = Number.isFinite(maxWindow) ? Math.max(0, maxWindow) : 0;
+  return Math.min(ideal, windowMs / (count - 1));
+};
+
+const roundNum = (value, decimals = 2) => {
+  const factor = 10 ** decimals;
+  return Math.round(value * factor) / factor;
+};
+
+/**
+ * Build a unified Phase 1 (departure lift) + Phase 2 (smooth quadratic Bezier
+ * curved glide & dock) WAAPI keyframe track for a cross-Space ghost.
+ */
+export const buildCrossSpaceFlightKeyframes = ({
+  dx = 0,
+  dy = 0,
+  liftRatio = 0.25,
+  bowDirection = 1,
+  steps = 8,
+} = {}) => {
+  const safeDx = Number.isFinite(dx) ? dx : 0;
+  const safeDy = Number.isFinite(dy) ? dy : 0;
+  const dist = Math.hypot(safeDx, safeDy);
+  const safeLift = Math.max(0.12, Math.min(0.4, Number.isFinite(liftRatio) ? liftRatio : 0.25));
+  const sampleCount = Math.max(4, Math.min(12, Math.round(Number.isFinite(steps) ? steps : 8)));
+  const dir = bowDirection < 0 ? -1 : 1;
+
+  // Phase 1: luminous upward lift so the user's eye locks onto what is about to depart.
+  const liftX = dist > 20 ? 3 * dir : 0;
+  const liftY = -4;
+  const midLiftOffset = roundNum(safeLift * 0.6, 3);
+  const liftEndOffset = roundNum(safeLift, 3);
+
+  const frames = [
+    {
+      transform: "translate3d(0px, 0px, 0) scale(1)",
+      opacity: 1,
+      offset: 0,
+      easing: EASE_OUT_EXPO,
+    },
+    {
+      transform: `translate3d(${roundNum(liftX * 0.6, 1)}px, ${liftY}px, 0) scale(1.04)`,
+      opacity: 1,
+      offset: midLiftOffset,
+      easing: SETTLE_EASE,
+    },
+    {
+      transform: `translate3d(${roundNum(liftX, 1)}px, ${roundNum(liftY * 0.85, 1)}px, 0) scale(1.032)`,
+      opacity: 1,
+      offset: liftEndOffset,
+      easing: "linear",
+    },
+  ];
+
+  // Phase 2: smooth quadratic Bezier arc bowing cleanly into the open viewport side.
+  const bulge = dist > 20 ? Math.min(68, Math.max(22, dist * 0.16)) * dir : 0;
+  const cx = (liftX + safeDx) * 0.5 + bulge;
+  const cy = (liftY + safeDy) * 0.42 - (safeDy > 40 ? Math.min(18, dist * 0.04) : 0);
+
+  for (let i = 1; i <= sampleCount; i++) {
+    const u = i / sampleCount;
+    const isLast = i === sampleCount;
+    const offset = isLast ? 1 : roundNum(liftEndOffset + (1 - liftEndOffset) * u, 3);
+
+    // Blended smoothstep + soft deceleration: readable glide mid-arc, cushioned dock at the icon.
+    const smooth = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
+    const progress = isLast ? 1 : 0.55 * smooth + 0.45 * (1 - Math.pow(1 - u, 2.2));
+    const inv = 1 - progress;
+    const x = isLast ? safeDx : inv * inv * liftX + 2 * inv * progress * cx + progress * progress * safeDx;
+    const y = isLast ? safeDy : inv * inv * liftY + 2 * inv * progress * cy + progress * progress * safeDy;
+
+    let scale;
+    if (u <= 0.4) {
+      scale = 1.032 - (1.032 - 0.95) * (u / 0.4);
+    } else {
+      const t = (u - 0.4) / 0.6;
+      const easedScale = t * t * (3 - 2 * t);
+      scale = 0.95 - (0.95 - 0.24) * easedScale;
+    }
+
+    const tilt = isLast || dist <= 20 ? 0 : Math.sin(u * Math.PI) * 1.6 * dir;
+    let opacity = 1;
+    if (isLast) {
+      opacity = 0;
+    } else if (u <= 0.75) {
+      opacity = 1 - 0.06 * (u / 0.75);
+    } else {
+      const fadeT = (u - 0.75) / 0.25;
+      opacity = 0.94 * (1 - fadeT * fadeT);
+    }
+
+    const tiltPart = Math.abs(tilt) >= 0.05 ? ` rotate(${roundNum(tilt, 2)}deg)` : "";
+    const frame = {
+      transform: `translate3d(${roundNum(x, 1)}px, ${roundNum(y, 1)}px, 0)${tiltPart} scale(${roundNum(scale, 3)})`,
+      opacity: roundNum(Math.max(0, Math.min(1, opacity)), 3),
+      offset,
+    };
+    if (!isLast) frame.easing = "linear";
+    frames.push(frame);
+  }
+
+  return frames;
+};
+
+/**
+ * Build a springy arrival pulse keyframe track for a target Space icon button.
+ * Supports one or multiple staggered landing beats in a single non-overlapping animation.
+ */
+export const buildSpaceArrivalPulseKeyframes = (
+  arrivalOffsets = [0],
+  { baseOpacity = 1 } = {},
+) => {
+  const restOpacity = Number.isFinite(baseOpacity) ? Math.max(0.4, Math.min(1, baseOpacity)) : 1;
+  const beats = [];
+  for (const raw of arrivalOffsets) {
+    if (!Number.isFinite(raw)) continue;
+    const clamped = Math.max(0, Math.min(0.82, raw));
+    if (!beats.length || clamped - beats[beats.length - 1] >= 0.1) {
+      beats.push(clamped);
+    }
+  }
+
+  if (beats.length <= 1) {
+    return [
+      { transform: "scale(1)", opacity: restOpacity, offset: 0, easing: EASE_OUT_EXPO },
+      { transform: "scale(1.24)", opacity: 1, offset: 0.32, easing: SETTLE_EASE },
+      { transform: "scale(0.95)", opacity: 1, offset: 0.68, easing: SETTLE_EASE },
+      { transform: "scale(1.03)", opacity: roundNum(Math.min(1, restOpacity + 0.12), 3), offset: 0.86, easing: SETTLE_EASE },
+      { transform: "scale(1)", opacity: restOpacity, offset: 1 },
+    ];
+  }
+
+  const frames = [
+    { transform: "scale(1)", opacity: restOpacity, offset: 0, easing: EASE_OUT_EXPO },
+  ];
+  let lastOffset = 0;
+
+  for (let i = 0; i < beats.length; i++) {
+    const start = beats[i];
+    const next = i + 1 < beats.length ? beats[i + 1] : 1;
+    const gap = Math.max(0.06, next - start);
+    const peakOffset = roundNum(Math.min(0.9, Math.max(lastOffset + 0.02, start + gap * 0.35)), 3);
+    if (peakOffset > lastOffset && peakOffset < 0.96) {
+      frames.push({
+        transform: "scale(1.22)",
+        opacity: 1,
+        offset: peakOffset,
+        easing: SETTLE_EASE,
+      });
+      lastOffset = peakOffset;
+    }
+    const valleyOffset = roundNum(Math.min(0.94, Math.max(lastOffset + 0.02, start + gap * 0.78)), 3);
+    if (valleyOffset > lastOffset && valleyOffset < 0.97) {
+      const valleyScale = i + 1 < beats.length ? 1.02 : 0.95;
+      frames.push({
+        transform: `scale(${valleyScale})`,
+        opacity: 1,
+        offset: valleyOffset,
+        easing: EASE_OUT_EXPO,
+      });
+      lastOffset = valleyOffset;
+    }
+  }
+
+  frames.push({ transform: "scale(1)", opacity: restOpacity, offset: 1 });
+  return frames;
 };
 
 const trackNodeAnimation = (registry, node, animation) => {
