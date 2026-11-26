@@ -1,10 +1,12 @@
 // Header edge targeting follows Advanced Tab Groups (MIT, 12th-devs).
 // See THIRD_PARTY_NOTICES.md. Native Zen owns all final moves; this module adds
-// header-edge targeting, a visible active-glow floating folder drag preview
-// (zero old-slot ghost & zero OS double-vision), auto-collapse/re-expand for
-// expanded folders, GPU-accelerated real-time sibling shifts, and a multi-layer
-// shield making folder-into-folder nesting impossible while keeping normal
-// tab-into-folder drops & 650ms auto-expand intact.
+// header-edge targeting, pixel-faithful in-place real-element folder dragging
+// (preserving the exact resting Zia/Zen card with zero old-slot ghost & zero OS
+// double-vision), auto-collapse/re-expand for expanded folders, smooth inline
+// !important sibling shifts with midpoint hysteresis, a smooth Zen-style drop
+// fade-in & landing settle WAAPI, and a multi-layer shield making folder-into-
+// folder nesting impossible while keeping normal tab-into-folder drops & 650ms
+// auto-expand intact.
 import { groupHeader, isSidebarCopy } from "./sidebar-elements.mjs";
 import { prefersReducedMotion } from "./sort-motion.mjs";
 import { relocateFolderOutside } from "./folder-sync.mjs";
@@ -15,132 +17,33 @@ const ATTR_DRAGGING_FOLDER = "data-zao-dragging-folder";
 const ATTR_DRAG_SHIFT = "data-zao-drag-shift";
 const ATTR_EDGE_REORDER = "data-zao-edge-reorder";
 export const ATTR_DRAG_COLLAPSE = "data-zao-drag-collapse";
-const PREVIEW_CLASS = "zao-folder-drag-preview";
 export const AUTO_EXPAND_DELAY_MS = 650;
+export const SIBLING_SHIFT_TRANSITION = "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)";
+export const DEFAULT_MIDPOINT_HYSTERESIS_PX = 5;
+export const LANDING_SETTLE_DURATION_MS = 240;
+export const LANDING_SETTLE_EASING = "cubic-bezier(0.22, 1, 0.36, 1)";
+const DRAG_LIFT_SCALE = 1.012;
+const DRAG_LIFT_FILTER = "drop-shadow(0 8px 18px rgba(0, 0, 0, 0.26)) drop-shadow(0 2px 5px rgba(0, 0, 0, 0.14))";
+const DRAG_OPACITY_TRANSITION = "opacity 110ms ease";
+const LANDING_SETTLE_START_OPACITY = 0.25;
 const TAB_DRAG_TYPES = ["application/x-moz-tabbrowser-tab", "application/x-moz-tab", "text/tab"];
 const SIBLING_TAGS = new Set(["tab", "tab-group", "zen-folder", "tab-split-view-wrapper"]);
 
 const DRAG_STYLES_CSS = `
 [${ATTR_DRAG_SHIFT}="true"] {
-  transition: var(--tab-dragover-transition, transform 200ms cubic-bezier(0.22, 1, 0.36, 1)) !important;
   will-change: transform;
 }
 [${ATTR_DRAGGING_FOLDER}="true"],
-[${ATTR_DRAGGING_FOLDER}="true"] > * {
-  visibility: hidden !important;
+[${ATTR_DRAGGING_FOLDER}="true"] > .tab-group-label-container {
   pointer-events: none !important;
 }
 [${ATTR_DRAGGING_FOLDER}="true"] > .tab-group-container,
 [${ATTR_DRAGGING_FOLDER}="true"] > .tab-group-overflow-count-container {
   display: none !important;
 }
-.${PREVIEW_CLASS} {
-  position: fixed;
-  top: 0;
-  left: 0;
-  z-index: 2147483646;
-  pointer-events: none;
-  box-sizing: border-box;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 10px 0 6px;
-  border-radius: var(--zao-drag-radius, var(--border-radius-medium, 10px));
-  corner-shape: superellipse(var(--zen-squircle-value, 1.3));
-  background:
-    linear-gradient(
-      180deg,
-      light-dark(rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0.1)),
-      transparent 68%
-    ),
-    color-mix(
-      in srgb,
-      var(--tab-background-color-selected, light-dark(rgba(255, 255, 255, 0.78), rgba(255, 255, 255, 0.16))) 88%,
-      var(--zao-drag-accent, var(--zen-primary-color, AccentColor)) 12%
-    );
-  color: var(--zao-drag-color, var(--toolbar-color, CanvasText));
-  border: 1px solid color-mix(
-    in srgb,
-    var(--zao-drag-accent, var(--zen-primary-color, AccentColor)) 34%,
-    light-dark(rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.22))
-  );
-  box-shadow:
-    0 0.8px 1.5px 0px light-dark(rgba(0, 0, 0, 0.15), rgba(0, 0, 0, 0.05)),
-    0 0 18px 2px color-mix(
-      in srgb,
-      var(--zao-drag-accent, var(--zen-primary-color, AccentColor)) 28%,
-      light-dark(rgba(255, 255, 255, 0.45), rgba(255, 255, 255, 0.16))
-    ),
-    0 10px 24px -4px rgba(0, 0, 0, 0.24),
-    inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.2));
-  backdrop-filter: blur(16px) saturate(145%);
-  -webkit-backdrop-filter: blur(16px) saturate(145%);
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  overflow: hidden;
-  white-space: nowrap;
-  will-change: transform, opacity;
-  opacity: 1;
-  transition: opacity 110ms ease;
-}
-.${PREVIEW_CLASS}-icon {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-}
-.${PREVIEW_CLASS}-icon svg {
-  width: 26px;
-  height: 26px;
-  display: block;
-  filter: contrast(125%);
-}
-.${PREVIEW_CLASS}-icon svg image {
-  fill-opacity: 0.9;
-  -moz-context-properties: fill, fill-opacity;
-  fill: color-mix(in srgb, var(--zen-folder-stroke, currentColor) 50%, currentColor);
-  transform: translate(8.5px, 10.5px);
-}
-.${PREVIEW_CLASS}-emoji {
-  font-size: 15px;
-  line-height: 1;
-}
-.${PREVIEW_CLASS}-dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--zao-drag-accent, AccentColor);
-  display: block;
-}
-.${PREVIEW_CLASS}-label {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.${PREVIEW_CLASS}-count {
-  flex: 0 0 auto;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: 999px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 11px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  background: color-mix(in srgb, currentColor 12%, transparent);
-  opacity: 0.85;
-}
 @media (prefers-reduced-motion: reduce) {
   [${ATTR_DRAG_SHIFT}="true"],
-  [${ATTR_DRAGGING_FOLDER}="true"],
-  .${PREVIEW_CLASS} {
+  [${ATTR_DRAGGING_FOLDER}="true"] {
     transition: none !important;
   }
 }
@@ -248,14 +151,17 @@ export const computeSiblingShifts = ({ count, originIndex, targetIndex, shiftHei
 };
 
 /**
- * Pure helper: resolve live drop index from baseline (untransformed) sibling rects.
+ * Pure helper: resolve live drop index from baseline (untransformed) sibling rects,
+ * with optional midpoint hysteresis around `prevTargetIndex` to prevent jitter/popping.
  *
  * @param {object} params
- * @param {Array<{el: object, midY: number}>} params.items
+ * @param {Array<{el: object, midY: number, splitY?: number}>} params.items
  * @param {number} params.originIndex
  * @param {number} params.clientY
  * @param {{el: object, before: boolean}|null} [params.edgeTarget]
  * @param {boolean} [params.dropIntoTarget]
+ * @param {number|null} [params.prevTargetIndex]
+ * @param {number} [params.hysteresisPx=0]
  * @returns {number}
  */
 export const resolveTargetIndex = ({
@@ -264,6 +170,8 @@ export const resolveTargetIndex = ({
   clientY,
   edgeTarget = null,
   dropIntoTarget = false,
+  prevTargetIndex = null,
+  hysteresisPx = 0,
 }) => {
   if (!Array.isArray(items) || items.length === 0) return -1;
   if (dropIntoTarget) return originIndex;
@@ -282,20 +190,27 @@ export const resolveTargetIndex = ({
 
   if (!Number.isFinite(clientY)) return originIndex;
 
-  if (originIndex >= 0) {
-    let dest = 0;
-    for (let i = 0; i < items.length; i++) {
-      if (i === originIndex) continue;
-      if (clientY >= items[i].midY) dest++;
-    }
-    return Math.max(0, Math.min(items.length - 1, dest));
-  }
+  const sameContainer = originIndex >= 0;
+  const maxSlot = sameContainer ? items.length - 1 : items.length;
+  const h = Number.isFinite(hysteresisPx) && hysteresisPx > 0 ? hysteresisPx : 0;
+  const hasPrev =
+    h > 0 &&
+    Number.isInteger(prevTargetIndex) &&
+    prevTargetIndex >= 0 &&
+    prevTargetIndex <= maxSlot;
 
   let dest = 0;
+  let siblingIdx = 0;
   for (let i = 0; i < items.length; i++) {
-    if (clientY >= items[i].midY) dest++;
+    if (sameContainer && i === originIndex) continue;
+    const splitY = Number.isFinite(items[i].splitY) ? items[i].splitY : items[i].midY;
+    const threshold = hasPrev
+      ? (siblingIdx < prevTargetIndex ? splitY - h : splitY + h)
+      : splitY;
+    if (clientY >= threshold) dest++;
+    siblingIdx++;
   }
-  return Math.max(0, Math.min(items.length, dest));
+  return Math.max(0, Math.min(maxSlot, dest));
 };
 
 /**
@@ -346,11 +261,14 @@ export const setupGroupDrag = (win = globalThis.window) => {
   let styleEl = null;
   let blankDragImageEl = null;
 
-  // Live folder drag preview, edge auto-scroll, auto-expand hover, and sibling-shift state.
+  // Live real-element folder drag, sibling-shift, landing settle, edge auto-scroll,
+  // and tab-only auto-expand hover state.
   let activeDrag = null;
   let lastHandledDragEvent = null;
   let autoExpandTimer = null;
   let autoExpandGroup = null;
+  let suppressNativeDropTransition = false;
+  const activeLandingAnims = new Map();
 
   const setTimer = (cb, ms) => (typeof win.setTimeout === "function" ? win.setTimeout(cb, ms) : setTimeout(cb, ms));
   const clearTimer = (id) => (typeof win.clearTimeout === "function" ? win.clearTimeout(id) : clearTimeout(id));
@@ -528,13 +446,25 @@ export const setupGroupDrag = (win = globalThis.window) => {
     return true;
   };
 
+  const collectVisibleBoxTargets = (el, out = []) => {
+    if (!el) return out;
+    const computed = win.getComputedStyle?.(el);
+    if (computed?.display === "none") return out;
+    if (computed?.display === "contents") {
+      for (const child of el.children || []) {
+        collectVisibleBoxTargets(child, out);
+      }
+      return out;
+    }
+    out.push(el);
+    return out;
+  };
+
   const getTransformTargets = (el, isContents) => {
     if (!isContents) return [el];
     const targets = [];
     for (const child of el.children || []) {
-      const computed = win.getComputedStyle?.(child);
-      if (computed?.display === "none" || computed?.display === "contents") continue;
-      targets.push(child);
+      collectVisibleBoxTargets(child, targets);
     }
     if (targets.length === 0) {
       const header = groupHeader(el);
@@ -543,7 +473,7 @@ export const setupGroupDrag = (win = globalThis.window) => {
     return targets;
   };
 
-  const measureElementBounds = (el, activeShift = 0) => {
+  const measureElementBounds = (el, activeShift = 0, activeScale = 1) => {
     if (!el || typeof el.getBoundingClientRect !== "function") return null;
     const computed = win.getComputedStyle?.(el);
     if (computed?.display === "none") return null;
@@ -583,8 +513,29 @@ export const setupGroupDrag = (win = globalThis.window) => {
     }
 
     if (!rect || rect.height < 2) return null;
-    const top = rect.top - activeShift;
-    const bottom = rect.bottom - activeShift;
+    const scaleOffsetY =
+      Number.isFinite(activeScale) && activeScale > 1
+        ? ((activeScale - 1) * (rect.height / activeScale)) / 2
+        : 0;
+    const top = rect.top + scaleOffsetY - activeShift;
+    const bottom = rect.bottom - scaleOffsetY - activeShift;
+    const midY = (top + bottom) / 2;
+
+    // For expanded folders, use the untransformed header midpoint as `splitY` so
+    // crossing the header top/bottom half shifts cleanly without waiting to reach
+    // halfway through a tall list of child tabs.
+    let splitY = midY;
+    if (isFolderElement(el) && !el.collapsed && !el.hasAttribute?.("collapsed")) {
+      const header = groupHeader(el);
+      const hRect = header && header !== el ? header.getBoundingClientRect?.() : null;
+      if (hRect && hRect.height >= 2) {
+        const hMid = hRect.top + scaleOffsetY - activeShift + hRect.height / 2;
+        if (Number.isFinite(hMid)) {
+          splitY = Math.max(top, Math.min(bottom, hMid));
+        }
+      }
+    }
+
     return {
       top,
       bottom,
@@ -592,7 +543,8 @@ export const setupGroupDrag = (win = globalThis.window) => {
       right: rect.right,
       width: rect.width,
       height: bottom - top,
-      midY: (top + bottom) / 2,
+      midY,
+      splitY,
       isContents,
     };
   };
@@ -663,20 +615,27 @@ export const setupGroupDrag = (win = globalThis.window) => {
     return { outerFolder, crossSectionBlocked: false, before, bounds };
   };
 
-  const snapshotContainer = (container, draggedFolder, prevShifted) => {
+  const snapshotContainer = (container, draggedFolder, prevShifted, activeSession = null) => {
     if (!container?.children) return { container, items: [], originIndex: -1 };
     const items = [];
     let originIndex = -1;
     for (const child of container.children) {
       if (!isVisibleSiblingItem(child, draggedFolder)) continue;
       // Subtract any active shift we previously applied to recover true baseline coordinates.
-      const tracked = prevShifted?.get(child);
-      let activeShift = tracked?.dy || 0;
-      if (!activeShift && prevShifted) {
-        const header = groupHeader(child);
-        activeShift = prevShifted.get(header)?.dy || 0;
+      let activeShift = 0;
+      let activeScale = 1;
+      if (child === draggedFolder && activeSession?.folder === draggedFolder) {
+        activeShift = activeSession.dragTranslateY || 0;
+        activeScale = activeSession.dragScale || 1;
+      } else {
+        const tracked = prevShifted?.get(child);
+        activeShift = tracked?.dy || 0;
+        if (!activeShift && prevShifted) {
+          const header = groupHeader(child);
+          activeShift = prevShifted.get(header)?.dy || 0;
+        }
       }
-      const bounds = measureElementBounds(child, activeShift);
+      const bounds = measureElementBounds(child, activeShift, activeScale);
       if (!bounds) continue;
       if (child === draggedFolder) originIndex = items.length;
       items.push({ el: child, ...bounds });
@@ -684,18 +643,81 @@ export const setupGroupDrag = (win = globalThis.window) => {
     return { container, items, originIndex };
   };
 
+  const restoreStyleProp = (node, prop, value, priority = "") => {
+    if (value) {
+      setStyleProp(node, prop, value, priority);
+    } else {
+      removeStyleProp(node, prop);
+    }
+  };
+
+  const restoreShiftedNode = (node, saved, { immediate = true } = {}) => {
+    if (!node || !saved) return;
+    if (immediate) {
+      node.removeAttribute?.(ATTR_DRAG_SHIFT);
+      restoreStyleProp(node, "transition", saved.prevTransition, saved.prevTransitionPriority);
+      restoreStyleProp(node, "will-change", saved.prevWillChange, saved.prevWillChangePriority);
+    }
+    restoreStyleProp(node, "transform", saved.prevTransform, saved.prevTransformPriority);
+    if (!immediate) {
+      node.removeAttribute?.(ATTR_DRAG_SHIFT);
+      restoreStyleProp(node, "transition", saved.prevTransition, saved.prevTransitionPriority);
+      restoreStyleProp(node, "will-change", saved.prevWillChange, saved.prevWillChangePriority);
+    }
+  };
+
   const clearShiftedNodes = (shiftedNodes, { immediate = true } = {}) => {
     if (!shiftedNodes || shiftedNodes.size === 0) return;
     for (const [node, saved] of shiftedNodes) {
-      if (immediate) node.removeAttribute?.(ATTR_DRAG_SHIFT);
-      if (saved.prevTransform) {
-        setStyleProp(node, "transform", saved.prevTransform, saved.prevPriority);
-      } else {
-        removeStyleProp(node, "transform");
-      }
-      if (!immediate) node.removeAttribute?.(ATTR_DRAG_SHIFT);
+      restoreShiftedNode(node, saved, { immediate });
     }
     shiftedNodes.clear();
+  };
+
+  const ensureSiblingEntry = (session, node, reduced) => {
+    let entry = session.shiftedNodes.get(node);
+    if (!entry) {
+      entry = {
+        dy: 0,
+        prevTransform: getStyleProp(node, "transform"),
+        prevTransformPriority: getStylePriority(node, "transform"),
+        prevTransition: getStyleProp(node, "transition"),
+        prevTransitionPriority: getStylePriority(node, "transition"),
+        prevWillChange: getStyleProp(node, "will-change"),
+        prevWillChangePriority: getStylePriority(node, "will-change"),
+        armedTransition: false,
+      };
+      session.shiftedNodes.set(node, entry);
+    }
+    if (!reduced) {
+      node.setAttribute?.(ATTR_DRAG_SHIFT, "true");
+      // Set inline !important transition directly so Zia's (0,4,x) !important rules
+      // and Zen's zen-folders.css indent transition can never override sibling sliding.
+      if (!entry.armedTransition || getStyleProp(node, "transition") !== SIBLING_SHIFT_TRANSITION) {
+        setStyleProp(node, "transition", SIBLING_SHIFT_TRANSITION, "important");
+        setStyleProp(node, "will-change", "transform");
+        entry.armedTransition = true;
+      }
+    } else {
+      node.removeAttribute?.(ATTR_DRAG_SHIFT);
+      if (entry.armedTransition || getStyleProp(node, "transition") !== "none") {
+        setStyleProp(node, "transition", "none", "important");
+        entry.armedTransition = false;
+      }
+    }
+    return entry;
+  };
+
+  const armSiblingTransitions = (session, snapshot) => {
+    if (!session || !snapshot?.items?.length) return;
+    const reduced = prefersReducedMotion(win);
+    if (reduced) return;
+    for (const item of snapshot.items) {
+      if (item.el === session.folder) continue;
+      for (const node of getTransformTargets(item.el, item.isContents)) {
+        ensureSiblingEntry(session, node, false);
+      }
+    }
   };
 
   const applySiblingOffsets = (session, snapshot, offsets) => {
@@ -710,30 +732,15 @@ export const setupGroupDrag = (win = globalThis.window) => {
 
       for (const node of targets) {
         nextTouched.add(node);
-        let entry = session.shiftedNodes.get(node);
-        if (!entry) {
-          entry = {
-            dy: 0,
-            prevTransform: getStyleProp(node, "transform"),
-            prevPriority: getStylePriority(node, "transform"),
-          };
-          session.shiftedNodes.set(node, entry);
-        }
-        if (!reduced) {
-          node.setAttribute?.(ATTR_DRAG_SHIFT, "true");
-        } else {
-          node.removeAttribute?.(ATTR_DRAG_SHIFT);
-        }
-        if (entry.dy !== dy) {
+        const entry = ensureSiblingEntry(session, node, reduced);
+        const currentTransform = getStyleProp(node, "transform");
+        const needsRepair = dy !== 0 && !currentTransform;
+        if (entry.dy !== dy || needsRepair) {
           entry.dy = dy;
           if (dy === 0) {
-            if (entry.prevTransform) {
-              setStyleProp(node, "transform", entry.prevTransform, entry.prevPriority);
-            } else {
-              removeStyleProp(node, "transform");
-            }
+            restoreStyleProp(node, "transform", entry.prevTransform, entry.prevTransformPriority);
           } else {
-            setStyleProp(node, "transform", `translate3d(0, ${Math.round(dy)}px, 0)`);
+            setStyleProp(node, "transform", `translate3d(0, ${Math.round(dy)}px, 0)`, "important");
           }
         }
       }
@@ -742,145 +749,184 @@ export const setupGroupDrag = (win = globalThis.window) => {
     // Reset any nodes from a previously hovered container that are no longer part of this snapshot.
     for (const [node, saved] of [...session.shiftedNodes]) {
       if (nextTouched.has(node)) continue;
-      node.removeAttribute?.(ATTR_DRAG_SHIFT);
-      if (saved.prevTransform) {
-        setStyleProp(node, "transform", saved.prevTransform, saved.prevPriority);
-      } else {
-        removeStyleProp(node, "transform");
-      }
+      restoreShiftedNode(node, saved, { immediate: true });
       session.shiftedNodes.delete(node);
     }
   };
 
-  const createDragPreview = (folder, headerRect) => {
-    const host = doc.documentElement || doc.body;
-    if (!host?.appendChild) return null;
-
-    const preview = createHtmlEl(doc, "div");
-    preview.className = PREVIEW_CLASS;
-    preview.setAttribute("data-zao-animation", "true");
-    preview.setAttribute("aria-hidden", "true");
-
-    const header = groupHeader(folder);
-    const labelEl = folder.labelElement || header?.querySelector?.(".tab-group-label");
-    const folderComputed = win.getComputedStyle?.(folder);
-    const headerComputed = header && header !== folder ? win.getComputedStyle?.(header) : folderComputed;
-    const labelComputed = labelEl ? win.getComputedStyle?.(labelEl) : headerComputed;
-
-    // Copy sidebar/folder theme tokens so the fixed preview matches the active
-    // workspace's dark/light scheme, squircle radius, and 3D folder icon colors.
-    // Deliberately omit `--tab-text-color-selected` (IACVT typo in Zen's zen-workspaces.css)
-    // and `--tab-box-shadow-selected` (can resolve to `none`, invalidating multi-layer box-shadow).
-    const inheritedVars = [
-      "--atg-folder-tint",
-      "--tab-group-color",
-      "--zen-folder-behind-bgcolor",
-      "--zen-folder-front-bgcolor",
-      "--zen-folder-stroke",
-      "--zen-primary-color",
-      "--tab-background-color-selected",
-      "--toolbar-color",
-      "--border-radius-medium",
-      "--zen-squircle-value",
-    ];
-    for (const name of inheritedVars) {
-      const val =
-        folderComputed?.getPropertyValue?.(name)?.trim() ||
-        headerComputed?.getPropertyValue?.(name)?.trim() ||
-        "";
-      if (val) setStyleProp(preview, name, val);
-    }
-
-    const resolvedColor =
-      [labelComputed?.color, headerComputed?.color, folderComputed?.color].find(
-        (c) => typeof c === "string" && c.trim() && c.trim() !== "transparent" && c.trim() !== "rgba(0, 0, 0, 0)",
-      ) || "";
-    if (resolvedColor) {
-      setStyleProp(preview, "--zao-drag-color", resolvedColor.trim());
-    }
-
-    const accent =
-      folderComputed?.getPropertyValue?.("--atg-folder-tint")?.trim() ||
-      folderComputed?.getPropertyValue?.("--tab-group-color")?.trim() ||
-      folderComputed?.getPropertyValue?.("--zen-primary-color")?.trim() ||
-      "";
-    if (accent) setStyleProp(preview, "--zao-drag-accent", accent);
-
-    const radius = headerComputed?.getPropertyValue?.("--border-radius-medium")?.trim();
-    if (radius) setStyleProp(preview, "--zao-drag-radius", radius);
-
-    const colorScheme = folderComputed?.colorScheme || headerComputed?.colorScheme;
-    if (colorScheme && colorScheme !== "normal") {
-      setStyleProp(preview, "color-scheme", colorScheme);
-    }
-
-    const width = Math.max(120, Math.round(headerRect?.width || 200));
-    const height = Math.max(28, Math.round(headerRect?.height || 36));
-    setStyleProp(preview, "width", `${width}px`);
-    setStyleProp(preview, "height", `${height}px`);
-
-    // Icon: clone folder SVG (in closed compact pose) or custom emoji, else accent dot.
-    const iconWrap = createHtmlEl(doc, "span");
-    iconWrap.className = `${PREVIEW_CLASS}-icon`;
-    const svg = header?.querySelector?.(".tab-group-folder-icon > svg, svg");
-    const emojiAttr = folder.getAttribute?.("data-zao-folder-emoji")?.trim();
-    if (svg && typeof svg.cloneNode === "function") {
-      try {
-        const svgClone = svg.cloneNode(true);
-        svgClone.setAttribute?.("state", "close");
-        svgClone.setAttribute?.("active", "false");
-        iconWrap.appendChild(svgClone);
-      } catch {
-        const dot = createHtmlEl(doc, "span");
-        dot.className = `${PREVIEW_CLASS}-dot`;
-        iconWrap.appendChild(dot);
+  const ensureActiveDragTransforms = (session) => {
+    if (!session) return;
+    const reduced = prefersReducedMotion(win);
+    for (const [node, entry] of session.shiftedNodes) {
+      if (!reduced && getStyleProp(node, "transition") !== SIBLING_SHIFT_TRANSITION) {
+        setStyleProp(node, "transition", SIBLING_SHIFT_TRANSITION, "important");
       }
-    } else if (emojiAttr) {
-      const emojiSpan = createHtmlEl(doc, "span");
-      emojiSpan.className = `${PREVIEW_CLASS}-emoji`;
-      emojiSpan.textContent = emojiAttr;
-      iconWrap.appendChild(emojiSpan);
-    } else {
-      const dot = createHtmlEl(doc, "span");
-      dot.className = `${PREVIEW_CLASS}-dot`;
-      iconWrap.appendChild(dot);
+      if (entry.dy !== 0 && !getStyleProp(node, "transform")) {
+        setStyleProp(node, "transform", `translate3d(0, ${Math.round(entry.dy)}px, 0)`, "important");
+      }
     }
-    preview.appendChild(iconWrap);
-
-    // Label
-    const labelSpan = createHtmlEl(doc, "span");
-    labelSpan.className = `${PREVIEW_CLASS}-label`;
-    const labelText =
-      (folder.label || folder.getAttribute?.("label") || header?.textContent || "")
-        .replace(/\u200b/g, "")
-        .trim() || "Folder";
-    labelSpan.textContent = labelText;
-    preview.appendChild(labelSpan);
-
-    // Optional tab count badge
-    const countAttr = folder.getAttribute?.("data-zao-tab-count");
-    const tabCount = countAttr != null && countAttr !== ""
-      ? Number.parseInt(countAttr, 10)
-      : (folder.querySelectorAll?.("tab:not([zen-empty-tab])")?.length || 0);
-    if (Number.isFinite(tabCount) && tabCount > 0) {
-      const badge = createHtmlEl(doc, "span");
-      badge.className = `${PREVIEW_CLASS}-count`;
-      badge.textContent = String(tabCount);
-      preview.appendChild(badge);
-    }
-
-    host.appendChild(preview);
-    return preview;
   };
 
-  const positionDragPreview = (session, clientY, opacity = "1") => {
-    const preview = session?.previewEl;
-    if (!preview || !Number.isFinite(clientY)) return;
-    const x = Math.round(session.anchorLeft);
-    const y = Math.round(clientY - session.grabOffsetY);
-    const scale = prefersReducedMotion(win) ? "" : " scale(1.015)";
-    setStyleProp(preview, "transform", `translate3d(${x}px, ${y}px, 0)${scale}`);
-    setStyleProp(preview, "opacity", opacity);
+  const DRAG_TARGET_STYLE_PROPS = [
+    "transform",
+    "transition",
+    "position",
+    "z-index",
+    "pointer-events",
+    "will-change",
+    "opacity",
+    "filter",
+  ];
+
+  const resolveDragTarget = (folder, header, folderIsContents) =>
+    folderIsContents && header && header !== folder ? header : folder;
+
+  const applyDraggedVisuals = (session) => {
+    const target = session?.dragTarget;
+    if (!target || session.savedDragStyles) return;
+    const saved = new Map();
+    for (const prop of DRAG_TARGET_STYLE_PROPS) {
+      saved.set(prop, {
+        value: getStyleProp(target, prop),
+        priority: getStylePriority(target, prop),
+      });
+    }
+    session.savedDragStyles = saved;
+    session.dragStylesRestored = false;
+
+    const reduced = prefersReducedMotion(win);
+    const computed = win.getComputedStyle?.(target);
+    // Keep transform at 0ms for instant 1:1 cursor tracking; only fade opacity smoothly.
+    setStyleProp(target, "transition", reduced ? "none" : DRAG_OPACITY_TRANSITION, "important");
+    setStyleProp(target, "pointer-events", "none", "important");
+    if (!computed?.position || computed.position === "static") {
+      setStyleProp(target, "position", "relative", "important");
+    }
+    setStyleProp(target, "z-index", "2147483640", "important");
+    setStyleProp(target, "will-change", "transform, opacity");
+    const existingFilter =
+      computed?.filter && computed.filter !== "none" ? `${computed.filter} ` : "";
+    setStyleProp(target, "filter", `${existingFilter}${DRAG_LIFT_FILTER}`, "important");
+    setStyleProp(target, "opacity", "1", "important");
+  };
+
+  const restoreDraggedVisuals = (session) => {
+    if (!session || session.dragStylesRestored || !session.savedDragStyles) return;
+    session.dragStylesRestored = true;
+    const target = session.dragTarget;
+    if (!target) return;
+    for (const [prop, prev] of session.savedDragStyles) {
+      restoreStyleProp(target, prop, prev.value, prev.priority);
+    }
+  };
+
+  const positionDraggedFolder = (session, clientY, opacity = "1") => {
+    const target = session?.dragTarget;
+    if (!target || !Number.isFinite(clientY)) return;
+    if (!session.scrollContainer || !session.scrollContainer.isConnected) {
+      const sc = findScrollContainer(session.originContainer);
+      if (sc) {
+        session.scrollContainer = sc;
+        session.originScrollTop = sc.scrollTop || 0;
+      }
+    }
+    const sc = session.scrollContainer;
+    const scrollDelta = sc ? (sc.scrollTop || 0) - session.originScrollTop : 0;
+    const currentBaselineTop = session.originBaselineTop - scrollDelta;
+    let visualTop = clientY - session.grabOffsetY;
+
+    // When the strip is actively scrollable, keep the translated card inside the
+    // visible scroll viewport so overflow-y:auto never clips it or expands scrollHeight.
+    if (sc && sc.scrollHeight > sc.clientHeight + 1 && typeof sc.getBoundingClientRect === "function") {
+      const scRect = sc.getBoundingClientRect();
+      const minTop = scRect.top;
+      const maxTop = Math.max(minTop, scRect.bottom - session.headerHeight);
+      visualTop = Math.max(minTop, Math.min(maxTop, visualTop));
+    }
+
+    const dy = Math.round(visualTop - currentBaselineTop);
+    const reduced = prefersReducedMotion(win);
+    const scaleVal = reduced ? 1 : DRAG_LIFT_SCALE;
+    session.lastScrollDelta = scrollDelta;
+    session.dragTranslateY = dy;
+    session.dragScale = scaleVal;
+    session.lastVisualTop = currentBaselineTop + dy;
+    const scalePart = reduced ? "" : ` scale(${DRAG_LIFT_SCALE})`;
+    setStyleProp(target, "transform", `translate3d(0, ${dy}px, 0)${scalePart}`, "important");
+    setStyleProp(target, "opacity", opacity, "important");
+  };
+
+  const cancelLandingAnimation = (folder) => {
+    if (!folder) return;
+    const header = groupHeader(folder);
+    const targets = header && header !== folder ? [folder, header] : [folder];
+    for (const node of targets) {
+      const anim = activeLandingAnims.get(node);
+      if (!anim) continue;
+      activeLandingAnims.delete(node);
+      try {
+        anim.cancel?.();
+      } catch {}
+    }
+  };
+
+  const cancelAllLandingAnimations = () => {
+    for (const anim of activeLandingAnims.values()) {
+      try {
+        anim.cancel?.();
+      } catch {}
+    }
+    activeLandingAnims.clear();
+  };
+
+  /**
+   * Zen-style fade-in & gentle landing settle on the dragged folder box after drop/end.
+   * Uses `resolveDragTarget` (`folder` when non-`display:contents`, e.g. Zia cards painted
+   * on `tab-group`/`tab-group::before` and `zen-folder`; `header` for `display:contents`
+   * `tab-group`) so the entire card border, wash, icon, label, and chevron settle as one unit.
+   */
+  const playDropLandingSettle = (folder, { deltaY = 0, isContents = null } = {}) => {
+    if (!folder?.isConnected || prefersReducedMotion(win)) return null;
+    cancelLandingAnimation(folder);
+    const header = groupHeader(folder);
+    const folderIsContents =
+      typeof isContents === "boolean"
+        ? isContents
+        : win.getComputedStyle?.(folder)?.display === "contents";
+    const settleTarget = resolveDragTarget(folder, header, folderIsContents);
+    if (!settleTarget || typeof settleTarget.animate !== "function") return null;
+    const dy = Number.isFinite(deltaY) ? Math.round(deltaY) : 0;
+    try {
+      const anim = settleTarget.animate(
+        [
+          {
+            opacity: LANDING_SETTLE_START_OPACITY,
+            transform: `translate3d(0, ${dy}px, 0) scale(${DRAG_LIFT_SCALE})`,
+          },
+          {
+            opacity: 1,
+            transform: "translate3d(0, 0, 0) scale(1)",
+          },
+        ],
+        {
+          duration: LANDING_SETTLE_DURATION_MS,
+          easing: LANDING_SETTLE_EASING,
+          fill: "none",
+        },
+      );
+      if (anim) {
+        activeLandingAnims.set(settleTarget, anim);
+        const cleanup = () => {
+          if (activeLandingAnims.get(settleTarget) === anim) {
+            activeLandingAnims.delete(settleTarget);
+          }
+        };
+        anim.finished?.then?.(cleanup, cleanup);
+      }
+      return anim || null;
+    } catch {
+      return null;
+    }
   };
 
   const collapseFolderForDrag = (folder) => {
@@ -1058,6 +1104,9 @@ export const setupGroupDrag = (win = globalThis.window) => {
         return;
       }
       targetEl.scrollTop = next;
+      if (Number.isFinite(session.lastClientY)) {
+        positionDraggedFolder(session, session.lastClientY, "1");
+      }
       refreshActiveDragSnapshots();
       const snapshot = session.activeSnapshot;
       if (snapshot && Number.isFinite(session.lastClientY)) {
@@ -1065,6 +1114,8 @@ export const setupGroupDrag = (win = globalThis.window) => {
           items: snapshot.items,
           originIndex: snapshot.originIndex,
           clientY: session.lastClientY,
+          prevTargetIndex: session.lastTargetIndex,
+          hysteresisPx: DEFAULT_MIDPOINT_HYSTERESIS_PX,
         });
         if (targetIndex !== session.lastTargetIndex) {
           session.lastTargetIndex = targetIndex;
@@ -1086,7 +1137,7 @@ export const setupGroupDrag = (win = globalThis.window) => {
     session.autoScrollRaf = reqRaf(step);
   };
 
-  const endFolderDrag = ({ immediate = true } = {}) => {
+  const endFolderDrag = ({ immediate = true, animateLanding = false, releaseVisualTop = null } = {}) => {
     cancelAutoExpand();
     if (!activeDrag) return;
     const session = activeDrag;
@@ -1094,27 +1145,55 @@ export const setupGroupDrag = (win = globalThis.window) => {
     activeDrag = null;
     lastHandledDragEvent = null;
 
+    const effectiveReleaseTop = Number.isFinite(releaseVisualTop)
+      ? releaseVisualTop
+      : Number.isFinite(session.lastVisualTop)
+        ? session.lastVisualTop
+        : session.dragTarget?.getBoundingClientRect?.()?.top;
+
     clearShiftedNodes(session.shiftedNodes, { immediate });
+    restoreDraggedVisuals(session);
     session.folder?.removeAttribute?.(ATTR_DRAGGING_FOLDER);
-    try {
-      session.previewEl?.remove?.();
-    } catch {}
     clearZenLandingVisibility(service, session.folder);
+
+    const settleTarget = resolveDragTarget(
+      session.folder,
+      groupHeader(session.folder),
+      session.folderIsContents,
+    );
+    const landedRect = animateLanding ? settleTarget?.getBoundingClientRect?.() : null;
+    const rawDeltaY =
+      animateLanding && Number.isFinite(effectiveReleaseTop) && Number.isFinite(landedRect?.top)
+        ? effectiveReleaseTop - landedRect.top
+        : 0;
+    const maxTravel = session.wasExpanded ? 24 : 48;
+    const landingDeltaY = Math.max(-maxTravel, Math.min(maxTravel, Math.round(rawDeltaY)));
 
     if (!session.reexpanded) {
       session.reexpanded = true;
       restoreFolderAfterDrag(session.folder, session.wasExpanded);
+    }
+
+    if (animateLanding && session.folder?.isConnected) {
+      playDropLandingSettle(session.folder, {
+        deltaY: landingDeltaY,
+        isContents: session.folderIsContents,
+      });
     }
   };
 
   const beginFolderDrag = (folder, event, { wasExpanded = null } = {}) => {
     if (!isDraggableFolder(folder)) return;
     if (activeDrag?.folder === folder) return;
-    endFolderDrag({ immediate: true });
+    endFolderDrag({ immediate: true, animateLanding: false });
+    cancelLandingAnimation(folder);
     ensureStyles();
 
     // Auto-collapse expanded folders immediately (if not already collapsed by start wrapper).
     const collapsedHere = wasExpanded === null ? collapseFolderForDrag(folder) : Boolean(wasExpanded);
+
+    // Hide any child container first so single-row geometry is measured cleanly before snapshotting.
+    folder.setAttribute?.(ATTR_DRAGGING_FOLDER, "true");
 
     const header = groupHeader(folder);
     const headerRect = header?.getBoundingClientRect?.() || folder.getBoundingClientRect?.() || {
@@ -1131,33 +1210,53 @@ export const setupGroupDrag = (win = globalThis.window) => {
       width: headerRect.width,
       height: headerRect.height || 36,
       midY: headerRect.top + (headerRect.height || 36) / 2,
+      splitY: headerRect.top + (headerRect.height || 36) / 2,
       isContents: false,
     };
 
+    const dragTarget = resolveDragTarget(folder, header, folderBounds.isContents);
+    const dragTargetRect =
+      dragTarget && dragTarget !== header
+        ? dragTarget.getBoundingClientRect?.() || headerRect
+        : headerRect;
+
     const originContainer = folder.parentElement;
     // Compact single-row shift height (expanded folders were collapsed above).
-    const shiftHeight = Math.max(24, Math.round(headerRect.height || folderBounds.height || 36));
+    const headerHeight = Math.max(24, Math.round(headerRect.height || folderBounds.height || 36));
+    const shiftHeight = headerHeight;
+    const originBaselineTop = Number.isFinite(dragTargetRect?.top) ? dragTargetRect.top : headerRect.top || 0;
     const grabOffsetY = Number.isFinite(event?.clientY)
-      ? Math.max(0, Math.min(headerRect.height || 36, event.clientY - headerRect.top))
-      : (headerRect.height || 36) / 2;
+      ? Math.max(0, Math.min(headerHeight, event.clientY - originBaselineTop))
+      : headerHeight / 2;
 
-    const previewEl = createDragPreview(folder, headerRect);
-    // Set dragging attribute before snapshotting so any hidden active-tab
-    // container collapses to a single row before baseline sibling rects are read.
-    folder.setAttribute?.(ATTR_DRAGGING_FOLDER, "true");
-    const originSnapshot = snapshotContainer(originContainer, folder, null);
+    const scrollContainer = findScrollContainer(originContainer);
+    const originScrollTop = scrollContainer ? scrollContainer.scrollTop || 0 : 0;
+
+    // Snapshot baseline sibling bounds BEFORE lifting/translating dragTarget.
+    const originSnapshot = snapshotContainer(originContainer, folder, null, null);
 
     activeDrag = {
       folder,
+      header,
+      dragTarget,
+      folderIsContents: Boolean(folderBounds.isContents),
       wasExpanded: collapsedHere,
       reexpanded: false,
       originContainer,
       snapshots: new Map(originContainer ? [[originContainer, originSnapshot]] : []),
       activeSnapshot: originSnapshot,
       shiftHeight,
-      anchorLeft: headerRect.left || 0,
+      headerHeight,
+      originBaselineTop,
       grabOffsetY,
-      previewEl,
+      scrollContainer,
+      originScrollTop,
+      lastScrollDelta: 0,
+      dragTranslateY: 0,
+      dragScale: 1,
+      lastVisualTop: originBaselineTop,
+      savedDragStyles: null,
+      dragStylesRestored: false,
       shiftedNodes: new Map(),
       lastTargetIndex: originSnapshot.originIndex,
       lastContainer: originContainer,
@@ -1167,17 +1266,29 @@ export const setupGroupDrag = (win = globalThis.window) => {
       lastClientY: Number.isFinite(event?.clientY) ? event.clientY : null,
     };
 
+    // Pre-arm inline !important transitions on siblings BEFORE any transform changes
+    // so even the very first sibling shift glides smoothly with zero first-frame pop.
+    armSiblingTransitions(activeDrag, originSnapshot);
+    applyDraggedVisuals(activeDrag);
+
     if (Number.isFinite(event?.clientY)) {
-      positionDragPreview(activeDrag, event.clientY);
+      positionDraggedFolder(activeDrag, event.clientY, "1");
     }
   };
 
   const refreshActiveDragSnapshots = () => {
     if (!activeDrag) return;
+    if (activeDrag.scrollContainer?.isConnected && Number.isFinite(activeDrag.lastClientY)) {
+      const scrollDelta = (activeDrag.scrollContainer.scrollTop || 0) - activeDrag.originScrollTop;
+      if (scrollDelta !== activeDrag.lastScrollDelta) {
+        const curOpacity = getStyleProp(activeDrag.dragTarget, "opacity") || "1";
+        positionDraggedFolder(activeDrag, activeDrag.lastClientY, curOpacity);
+      }
+    }
     const refreshed = new Map();
     for (const container of activeDrag.snapshots.keys()) {
       if (!container?.isConnected) continue;
-      refreshed.set(container, snapshotContainer(container, activeDrag.folder, activeDrag.shiftedNodes));
+      refreshed.set(container, snapshotContainer(container, activeDrag.folder, activeDrag.shiftedNodes, activeDrag));
     }
     activeDrag.snapshots = refreshed;
     if (activeDrag.lastContainer && refreshed.has(activeDrag.lastContainer)) {
@@ -1213,7 +1324,7 @@ export const setupGroupDrag = (win = globalThis.window) => {
     if (event) lastHandledDragEvent = event;
 
     if (Number.isFinite(event?.clientY) && !(event?.clientX === 0 && event?.clientY === 0)) {
-      positionDragPreview(activeDrag, event.clientY, "1");
+      positionDraggedFolder(activeDrag, event.clientY, "1");
     }
 
     const target = event?.target;
@@ -1224,35 +1335,27 @@ export const setupGroupDrag = (win = globalThis.window) => {
 
     let snapshot = activeDrag.snapshots.get(container);
     if (!snapshot) {
-      snapshot = snapshotContainer(container, activeDrag.folder, activeDrag.shiftedNodes);
+      snapshot = snapshotContainer(container, activeDrag.folder, activeDrag.shiftedNodes, activeDrag);
       activeDrag.snapshots.set(container, snapshot);
+      armSiblingTransitions(activeDrag, snapshot);
     }
     activeDrag.activeSnapshot = snapshot;
 
-    // Folders reorder purely alongside sibling folders & tabs (never nested inside another folder).
-    const hoveredOuter = target ? findOutermostFolder(target) : null;
-    let edgeTarget = null;
-
-    if (
-      hoveredOuter &&
-      hoveredOuter !== activeDrag.folder &&
-      !activeDrag.folder.contains?.(hoveredOuter) &&
-      hoveredOuter.parentElement === container &&
-      isFolderPinned(hoveredOuter) === isFolderPinned(activeDrag.folder)
-    ) {
-      const { before } = getFolderReorderPlacement(hoveredOuter, event, true);
-      edgeTarget = { el: hoveredOuter, before };
-    }
-
+    // Resolve drop slot strictly from baseline untransformed `splitY` + midpoint
+    // hysteresis (never live shifted rects) so siblings slide smoothly without
+    // oscillating when event.target flips between a shifted folder and the gap.
+    const sameContainer = container === activeDrag.lastContainer;
     const targetIndex = resolveTargetIndex({
       items: snapshot.items,
       originIndex: snapshot.originIndex,
       clientY: event?.clientY,
-      edgeTarget,
+      prevTargetIndex: sameContainer ? activeDrag.lastTargetIndex : null,
+      hysteresisPx: DEFAULT_MIDPOINT_HYSTERESIS_PX,
       dropIntoTarget: false,
     });
 
-    if (targetIndex === activeDrag.lastTargetIndex && container === activeDrag.lastContainer) {
+    if (targetIndex === activeDrag.lastTargetIndex && sameContainer) {
+      ensureActiveDragTransforms(activeDrag);
       return;
     }
     activeDrag.lastTargetIndex = targetIndex;
@@ -1283,13 +1386,15 @@ export const setupGroupDrag = (win = globalThis.window) => {
       return nativeStart.call(this, event, tab, options, ...rest);
     }
 
+    cancelLandingAnimation(draggedFolder);
+
     // Collapse expanded folders synchronously BEFORE nativeStart & measurements
     // so both native Zen and our sibling-shift preview treat it as a compact row.
     const wasExpanded = collapseFolderForDrag(draggedFolder);
 
     let result;
     try {
-      // Disarm Zen's macOS landing hide (our live DOM preview owns visual tracking).
+      // Disarm Zen's macOS landing hide (our live real-element drag + landing WAAPI own tracking).
       result = nativeStart.call(this, event, tab, { ...options, armLanding: false }, ...rest);
     } catch (err) {
       restoreFolderAfterDrag(draggedFolder, wasExpanded);
@@ -1301,11 +1406,11 @@ export const setupGroupDrag = (win = globalThis.window) => {
       tab._dragData.expandGroupOnDrop = false;
     }
 
-    // Replace Zen's OS drag image with a 1x1 transparent canvas so ONLY our
-    // crisp active-glow floating preview moves with the cursor (zero double-vision).
+    // Replace Zen's OS drag image with a 1x1 transparent canvas so ONLY the real
+    // lifted folder card moves with the cursor (zero OS double-vision).
     suppressNativeOsDragImage(this, event);
 
-    // Begin hiding original slot & live sibling shifts AFTER nativeStart succeeds.
+    // Begin in-place real-element drag & live sibling shifts AFTER nativeStart succeeds.
     beginFolderDrag(draggedFolder, event, { wasExpanded });
     return result;
   };
@@ -1389,6 +1494,13 @@ export const setupGroupDrag = (win = globalThis.window) => {
   };
   if (nativeOver) service.handle_dragover = over;
 
+  const nativeDropTransition = service?.handle_drop_transition;
+  const dropTransition = function (...args) {
+    if (suppressNativeDropTransition) return;
+    return nativeDropTransition.call(this, ...args);
+  };
+  if (nativeDropTransition) service.handle_drop_transition = dropTransition;
+
   const nativeDrop = service?.handle_drop;
   const drop = function (event, ...args) {
     const dragged = getDraggedFromEvent(event);
@@ -1398,6 +1510,7 @@ export const setupGroupDrag = (win = globalThis.window) => {
 
     let intendedOuterFolder = null;
     let intendedDropBefore = false;
+    let releaseVisualTop = null;
 
     if (draggingFolder && draggedFolder) {
       // Compute placement BEFORE clearing sibling shifts so live shifted rects
@@ -1423,15 +1536,24 @@ export const setupGroupDrag = (win = globalThis.window) => {
           intendedDropBefore = getFolderReorderPlacement(targetOuter, event, false).before;
         }
       }
-      // Now clear our sibling shift transforms before nativeDrop performs DOM moves.
+
       if (activeDrag) {
+        releaseVisualTop = Number.isFinite(activeDrag.lastVisualTop)
+          ? activeDrag.lastVisualTop
+          : activeDrag.dragTarget?.getBoundingClientRect?.()?.top ?? null;
+        // Clear sibling shifts & dragged inline lift transform before nativeDrop performs DOM moves.
         clearShiftedNodes(activeDrag.shiftedNodes, { immediate: true });
+        restoreDraggedVisuals(activeDrag);
       }
     }
 
     let result;
+    let dropSucceeded = false;
+    const prevSuppress = suppressNativeDropTransition;
+    if (draggingFolder) suppressNativeDropTransition = true;
     try {
       result = nativeDrop.call(this, event, ...args);
+      dropSucceeded = true;
       if (draggingFolder && draggedFolder?.isConnected) {
         // Post-drop hard safety net: if nativeDrop STILL nested the dragged folder
         // inside any outer tab-group or zen-folder, immediately eject it cleanly
@@ -1457,7 +1579,8 @@ export const setupGroupDrag = (win = globalThis.window) => {
         clearZenLandingVisibility(this, draggedFolder);
       }
     } finally {
-      onDragEndOrDrop();
+      suppressNativeDropTransition = prevSuppress;
+      onDragEndOrDrop({ animateLanding: draggingFolder && dropSucceeded, releaseVisualTop });
     }
     return result;
   };
@@ -1519,18 +1642,23 @@ export const setupGroupDrag = (win = globalThis.window) => {
         }
         activeDrag.lastTargetIndex = activeDrag.activeSnapshot?.originIndex ?? -1;
         const stillInsideWindow = Boolean(related && doc.documentElement?.contains?.(related));
-        if (activeDrag.previewEl) {
-          setStyleProp(activeDrag.previewEl, "opacity", stillInsideWindow ? "0.85" : "0");
+        if (activeDrag.dragTarget) {
+          setStyleProp(activeDrag.dragTarget, "opacity", stillInsideWindow ? "0.85" : "0", "important");
         }
       }
     }
   };
 
-  const onDragEndOrDrop = () => {
+  const onDragEndOrDrop = ({ animateLanding = true, releaseVisualTop = null } = {}) => {
     cancelAutoExpand();
     restore();
-    endFolderDrag({ immediate: true });
+    endFolderDrag({ immediate: true, animateLanding, releaseVisualTop });
     invalidateDragCache();
+  };
+
+  const onDropOrEndEvent = () => {
+    const releaseVisualTop = activeDrag?.lastVisualTop ?? null;
+    onDragEndOrDrop({ animateLanding: Boolean(activeDrag), releaseVisualTop });
   };
 
   const onDragStart = (event) => {
@@ -1623,8 +1751,8 @@ export const setupGroupDrag = (win = globalThis.window) => {
   doc.addEventListener("dragleave", onDragLeave, true);
   // Listen to drop in bubble phase so service.handle_drop runs first (preserving
   // activeDrag for pre/post-drop anti-nesting guards and re-expanding at the new slot).
-  doc.addEventListener("drop", onDragEndOrDrop, false);
-  doc.addEventListener("dragend", onDragEndOrDrop, true);
+  doc.addEventListener("drop", onDropOrEndEvent, false);
+  doc.addEventListener("dragend", onDropOrEndEvent, true);
   tabContainer.addEventListener("scroll", invalidateDragCache, { capture: true, passive: true });
   win.addEventListener("resize", invalidateDragCache, { passive: true });
 
@@ -1637,11 +1765,14 @@ export const setupGroupDrag = (win = globalThis.window) => {
     onDragOver,
     onDragLeave,
     onDragEndOrDrop,
+    onDropOrEndEvent,
     invalidateDragCache,
     restore,
     endFolderDrag,
+    cancelAllLandingAnimations,
     getStyleEl: () => styleEl,
     getActiveDrag: () => activeDrag,
+    getActiveLandingAnims: () => activeLandingAnims,
     service,
     nativeStart,
     start,
@@ -1649,21 +1780,24 @@ export const setupGroupDrag = (win = globalThis.window) => {
     over,
     nativeDrop,
     drop,
+    nativeDropTransition,
+    dropTransition,
   };
 };
 
 export const teardownGroupDrag = (win = globalThis.window) => {
   const state = win?._zaoGroupDrag;
   if (!state) return;
-  state.endFolderDrag?.({ immediate: true });
+  state.endFolderDrag?.({ immediate: true, animateLanding: false });
+  state.cancelAllLandingAnimations?.();
   state.restore();
   state.invalidateDragCache();
   state.observer.disconnect();
   win.document.removeEventListener("dragstart", state.onDragStart, true);
   win.document.removeEventListener("dragover", state.onDragOver, true);
   win.document.removeEventListener("dragleave", state.onDragLeave, true);
-  win.document.removeEventListener("drop", state.onDragEndOrDrop, false);
-  win.document.removeEventListener("dragend", state.onDragEndOrDrop, true);
+  win.document.removeEventListener("drop", state.onDropOrEndEvent, false);
+  win.document.removeEventListener("dragend", state.onDropOrEndEvent, true);
   state.tabContainer?.removeEventListener("scroll", state.invalidateDragCache, true);
   win.removeEventListener("resize", state.invalidateDragCache);
   const styleEl = state.getStyleEl?.() || win.document.getElementById?.(STYLE_ID);
@@ -1676,5 +1810,8 @@ export const teardownGroupDrag = (win = globalThis.window) => {
   if (state.service?.startTabDrag === state.start) state.service.startTabDrag = state.nativeStart;
   if (state.service?.handle_dragover === state.over) state.service.handle_dragover = state.nativeOver;
   if (state.service?.handle_drop === state.drop) state.service.handle_drop = state.nativeDrop;
+  if (state.service?.handle_drop_transition === state.dropTransition) {
+    state.service.handle_drop_transition = state.nativeDropTransition;
+  }
   delete win._zaoGroupDrag;
 };
