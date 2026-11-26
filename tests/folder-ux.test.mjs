@@ -5,8 +5,10 @@ import { resolve } from "node:path";
 
 import {
   ATTR_COLLAPSING,
+  ATTR_DRAG_COLLAPSE,
   ATTR_FOLDER_ACTIVE,
   ATTR_FOLDER_LOOK,
+  ATTR_HAS_SELECTED,
   animateFolderToggle,
   setupFolderEngine,
   teardownFolderEngine,
@@ -20,7 +22,10 @@ const createDeferred = () => {
   return { promise, resolve: resolveFn };
 };
 
-const createMockElement = (tag, { id = "", className = "", attrs = {}, rectHeight = 0, scrollHeight = 0 } = {}) => {
+const createMockElement = (
+  tag,
+  { id = "", className = "", attrs = {}, rectHeight = 0, scrollHeight = 0, computedStyle = null } = {},
+) => {
   const attrMap = new Map(Object.entries(attrs));
   const children = [];
   const listeners = new Map();
@@ -38,6 +43,7 @@ const createMockElement = (tag, { id = "", className = "", attrs = {}, rectHeigh
     children,
     scrollHeight,
     _rectHeight: rectHeight,
+    _computedStyle: computedStyle,
     _animations: animations,
     value: "",
     textContent: "",
@@ -58,6 +64,10 @@ const createMockElement = (tag, { id = "", className = "", attrs = {}, rectHeigh
     style: {
       set overflow(v) { styleMap.set("overflow", v); },
       get overflow() { return styleMap.get("overflow") || ""; },
+      set overflowX(v) { styleMap.set("overflow-x", v); },
+      get overflowX() { return styleMap.get("overflow-x") || ""; },
+      set overflowY(v) { styleMap.set("overflow-y", v); },
+      get overflowY() { return styleMap.get("overflow-y") || ""; },
       set height(v) { styleMap.set("height", v); },
       get height() { return styleMap.get("height") || ""; },
       set display(v) { styleMap.set("display", v); },
@@ -94,6 +104,13 @@ const createMockElement = (tag, { id = "", className = "", attrs = {}, rectHeigh
       };
       animations.push(anim);
       return anim;
+    },
+    cloneNode() {
+      return createMockElement(tag, {
+        id: el.id,
+        className: el.className,
+        attrs: Object.fromEntries(attrMap),
+      });
     },
     appendChild(child) {
       if (child.parentElement) {
@@ -163,14 +180,17 @@ const createMockElement = (tag, { id = "", className = "", attrs = {}, rectHeigh
         if (part === "tab-group") return el.localName === "tab-group";
         if (part === "zen-folder") return el.localName === "zen-folder";
         if (part === "zen-library") return el.localName === "zen-library";
+        if (part === "tab-group[collapsed]:not([split-view-group])") {
+          return el.localName === "tab-group" && el.hasAttribute("collapsed") && !el.hasAttribute("split-view-group");
+        }
         if (part === "tab-group:not([split-view-group])") {
           return el.localName === "tab-group" && !el.hasAttribute("split-view-group");
         }
-        if (part === `tab-group[${ATTR_FOLDER_LOOK}]`) {
-          return el.localName === "tab-group" && el.hasAttribute(ATTR_FOLDER_LOOK);
+        if (part === `tab-group[${ATTR_FOLDER_LOOK}]` || part === `[${ATTR_FOLDER_LOOK}]`) {
+          return el.hasAttribute(ATTR_FOLDER_LOOK);
         }
-        if (part === `tab[${ATTR_FOLDER_ACTIVE}]`) {
-          return el.localName === "tab" && el.hasAttribute(ATTR_FOLDER_ACTIVE);
+        if (part === `tab[${ATTR_FOLDER_ACTIVE}]` || part === `[${ATTR_FOLDER_ACTIVE}]`) {
+          return el.hasAttribute(ATTR_FOLDER_ACTIVE);
         }
         if (part === "tab[selected]") {
           return el.localName === "tab" && (el.selected || el.hasAttribute("selected"));
@@ -265,12 +285,37 @@ const createMockEvent = (type, target) => ({
   stopImmediatePropagation() { this._immediateStopped = true; },
 });
 
-// ─── 1. CSS Contract Tests ───────────────────────────────────────────────────
+/**
+ * Strip `:where(...)` arguments (balanced parentheses) from a CSS selector so
+ * we can assert the Zia (0,3,x) specificity contract statically.
+ */
+const stripWhereArgs = (selector) => {
+  let out = "";
+  let i = 0;
+  while (i < selector.length) {
+    if (selector.startsWith(":where(", i)) {
+      i += ":where(".length;
+      let depth = 1;
+      while (i < selector.length && depth > 0) {
+        if (selector[i] === "(") depth += 1;
+        else if (selector[i] === ")") depth -= 1;
+        i += 1;
+      }
+      continue;
+    }
+    out += selector[i];
+    i += 1;
+  }
+  return out;
+};
 
-test("CSS collapse rules allow mid-collapse WAAPI animation while preserving split-view, drag-image & Library guards", () => {
+// ─── 1. CSS Contract & Zia Specificity Audit Tests ───────────────────────────
+
+test("CSS collapse rules allow mid-collapse WAAPI, honor data-zao-drag-collapse, and preserve split-view, drag-image & Library guards", () => {
   const root = process.cwd();
   const userChrome = readFileSync(resolve(root, "userChrome.css"), "utf8");
   const folderCss = readFileSync(resolve(root, "styles/folder-engine.css"), "utf8");
+  const libraryCss = readFileSync(resolve(root, "styles/folder-library.css"), "utf8");
 
   assert.ok(
     userChrome.includes(
@@ -286,36 +331,249 @@ test("CSS collapse rules allow mid-collapse WAAPI animation while preserving spl
   );
   assert.ok(
     folderCss.includes(
-      '#tabbrowser-tabs tab-group[collapsed][data-zao-collapsing="true"]:not([split-view-group]):not([drag-image]) > .tab-group-container > tab:not([zen-empty-tab]):not([atg-folder-active]):not([selected])',
+      '#tabbrowser-tabs tab-group[collapsed][data-zao-drag-collapse="true"]:not([split-view-group]):not([drag-image]) > .tab-group-container',
     ),
-    "styles/folder-engine.css must keep direct child tabs visible during data-zao-collapsing=\"true\"",
+    "styles/folder-engine.css must immediately hide .tab-group-container during data-zao-drag-collapse",
+  );
+  assert.ok(
+    folderCss.includes(
+      '#tabbrowser-tabs tab-group[collapsed][data-zao-collapsing="true"]:not([data-zao-drag-collapse="true"]):not([split-view-group]):not([drag-image]) > .tab-group-container > tab:not([zen-empty-tab]):not([atg-folder-active]):not([selected])',
+    ),
+    "styles/folder-engine.css must keep direct child tabs visible during data-zao-collapsing unless drag-collapsed",
+  );
+  assert.ok(
+    folderCss.includes(
+      '#tabbrowser-tabs tab-group[collapsed]:not([data-zao-drag-collapse="true"]):not([split-view-group]) .tab-group-container tab[atg-folder-active]',
+    ),
+    "styles/folder-engine.css must hide active tabs during drag-collapse for compact single-row geometry",
   );
   assert.ok(
     folderCss.includes("user-select: none !important;"),
     "styles/folder-engine.css should prevent accidental label text selection during rapid toggling",
   );
+  // Jitter-free GPU-composited tab-count pill cross-fade (no layout max-width/min-width/padding animation)
   assert.ok(
     folderCss.includes("opacity: 0;\n  transform: scale(0.82);") &&
       folderCss.includes("opacity: 1;\n  transform: scale(1);"),
     "styles/folder-engine.css must smoothly cross-fade and scale .zao-folder-tab-count",
   );
+  const countBlock = folderCss.slice(
+    folderCss.indexOf("/* ---- Q7 Jitter-free"),
+    folderCss.indexOf("/* ---- Inline folder rename input"),
+  );
   assert.ok(
-    folderCss.includes(":where(:root:not([data-zao-renaming-folder=\"true\"]) #tabbrowser-tabs:not([movingtab])) &:active") &&
-      folderCss.includes("scale: var(--zen-active-tab-scale, 0.985);"),
-    "styles/folder-engine.css must match Zen's native tab active press scale without inflating Zia specificity",
+    !countBlock.includes("max-width") && !countBlock.includes("padding 180ms"),
+    ".zao-folder-tab-count must not animate layout-thrashing max-width/padding properties",
+  );
+
+  // Native Zen luminous glow tokens & squircle corner-shape
+  assert.ok(
+    folderCss.includes("--tab-background-color-selected") &&
+      folderCss.includes("--tab-box-shadow-selected") &&
+      folderCss.includes("corner-shape: superellipse(var(--zen-squircle-value, 1.3))"),
+    "styles/folder-engine.css must use Zen's native selected surface, shadow tokens & squircle corner-shape",
+  );
+  assert.ok(
+    folderCss.includes("scale: var(--zen-active-tab-scale, 0.985);"),
+    "styles/folder-engine.css must match Zen's native tab active press scale",
+  );
+
+  // Library shadow-DOM SVG icon + reduced-motion parity
+  assert.ok(
+    libraryCss.includes(".tab-group-folder-icon") &&
+      libraryCss.includes('svg[state="open"] .back') &&
+      libraryCss.includes('svg[active="true"] .dots') &&
+      libraryCss.includes("@media (prefers-reduced-motion: reduce)"),
+    "styles/folder-library.css must style 3D folder SVGs in Shadow DOM and respect prefers-reduced-motion",
+  );
+
+  // userChrome.css wand idle GPU optimization & color-strength [atg-folder-look] guard
+  assert.ok(
+    userChrome.includes("tab-group[data-zao-color-strength]:not([split-view-group]):not(.zao-minimal):not([atg-folder-look])"),
+    "userChrome.css must not paint raw rectangular label fills over [atg-folder-look] headers",
+  );
+  assert.ok(
+    !userChrome.includes("transform: translateY(12px)") && userChrome.includes("translate3d(0, 12px, 0)"),
+    "userChrome.css toast & dialog animations should use GPU-composited translate3d",
   );
 });
 
-// ─── 2. Smooth Close Animation Tests ─────────────────────────────────────────
+test("Zia (0,3,x) specificity contract: header block has zero #id and zero bare :root outside :where(...)", () => {
+  const folderCss = readFileSync(resolve(process.cwd(), "styles/folder-engine.css"), "utf8");
+  const start = folderCss.indexOf("tab-group[atg-folder-look]:not([split-view-group]) {");
+  const end = folderCss.indexOf("/* ---- Nested subfolder visual indentation ---- */");
+  assert.ok(start > 0 && end > start, "folder header CSS block must be present");
 
-test("animateFolderToggle runs smooth reverse-stagger close animation and cleans up ATTR_COLLAPSING on finish", async () => {
+  const headerBlock = folderCss.slice(start, end);
+  // Inspect every selector line (lines ending in `{` or `,`, excluding `@media` and comments).
+  const selectorLines = headerBlock
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(
+      (line) =>
+        line &&
+        !line.startsWith("/*") &&
+        !line.startsWith("*") &&
+        !line.startsWith("@") &&
+        (line.endsWith("{") || line.endsWith(",")),
+    );
+
+  for (const line of selectorLines) {
+    const cleaned = stripWhereArgs(line);
+    assert.ok(
+      !/#[a-zA-Z_-]/.test(cleaned),
+      `Zia contract violation — #id outside :where() in header block: ${line}`,
+    );
+    assert.ok(
+      !cleaned.includes(":root"),
+      `Zia contract violation — :root outside :where() in header block: ${line}`,
+    );
+    assert.ok(
+      !/:hover\b/.test(cleaned) && !/:active\b/.test(cleaned),
+      `Zia contract violation — :hover/:active outside :where() inflates specificity to (0,4,x): ${line}`,
+    );
+  }
+});
+
+// ─── 2. Drag-Collapse Cooperation Contract Tests (@folder-drag) ──────────────
+
+test("animateFolderToggle immediately cancels in-flight toggle and skips slow close WAAPI on data-zao-drag-collapse", async () => {
+  const { group, container, tabs } = createFolderFixture({ tabCount: 3 });
+  const win = { closed: false, setTimeout, clearTimeout };
+
+  // Start an open animation mid-flight
+  animateFolderToggle(win, group, false);
+  const inFlightAnim = container._animations[0];
+  assert.ok(inFlightAnim, "open animation should start");
+  assert.equal(inFlightAnim.cancelled, false);
+  assert.equal(container.style.overflowY, "clip");
+
+  // @folder-drag marks data-zao-drag-collapse="true" and collapses synchronously
+  group.setAttribute(ATTR_DRAG_COLLAPSE, "true");
+  group.setAttribute("collapsed", "");
+  animateFolderToggle(win, group, true);
+
+  assert.equal(inFlightAnim.cancelled, true, "in-flight animation must be cancelled immediately");
+  assert.equal(container._animations.length, 1, "no slow close WAAPI should launch during drag-collapse");
+  assert.equal(group.hasAttribute(ATTR_COLLAPSING), false, "ATTR_COLLAPSING must be cleared immediately");
+  assert.equal(container.style.overflowY, "", "inline overflow-y must be cleared immediately");
+  assert.equal(container.style.overflowX, "", "inline overflow-x must be cleared immediately");
+  assert.equal(container.style.height, "", "inline height must be cleared immediately");
+
+  // On drop/dragend: @folder-drag removes data-zao-drag-collapse and expands -> smooth open WAAPI runs
+  group.removeAttribute(ATTR_DRAG_COLLAPSE);
+  group.removeAttribute("collapsed");
+  animateFolderToggle(win, group, false);
+
+  assert.equal(container._animations.length, 2, "smooth open WAAPI must run cleanly once drag-collapse is removed");
+  assert.deepEqual(container._animations[1].keyframes, [{ height: "0px" }, { height: "108px" }]);
+  assert.equal(tabs[0]._animations.length, 2);
+
+  // Settle cleanly
+  container._animations[1].finishNow();
+  for (const t of tabs) for (const a of t._animations) a.finishNow();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(container.style.overflowY, "");
+});
+
+test("setupFolderEngine MutationObserver cooperates with data-zao-drag-collapse and ignores redundant collapsed writes", async () => {
+  const docEl = createMockElement("window");
+  const tabContainer = createMockElement("tabs", { id: "tabbrowser-tabs" });
+  const { group, container, tabs } = createFolderFixture({ tabCount: 3, activeIndex: 0 });
+  // Remove pre-set active attr so we verify drag-collapse does not mark ATTR_FOLDER_ACTIVE
+  tabs[0].removeAttribute(ATTR_FOLDER_ACTIVE);
+  tabContainer.appendChild(group);
+
+  let observerCb = null;
+  class CapturingMutationObserver {
+    constructor(cb) { observerCb = cb; }
+    observe() {}
+    disconnect() {}
+  }
+
+  const mockDoc = {
+    documentElement: docEl,
+    body: tabContainer,
+    createElement: (tag) => createMockElement(tag),
+    createElementNS: (_ns, tag) => createMockElement(tag),
+    getElementById: () => null,
+    querySelector: (sel) => tabContainer.querySelector(sel),
+  };
+
+  const win = {
+    closed: false,
+    document: mockDoc,
+    gBrowser: { tabContainer },
+    MutationObserver: CapturingMutationObserver,
+    setTimeout,
+    clearTimeout,
+  };
+
+  setupFolderEngine(win);
+  try {
+    // 1. Drag-collapse on an expanded folder with an active tab -> skips WAAPI & skips ATTR_FOLDER_ACTIVE
+    group.setAttribute(ATTR_DRAG_COLLAPSE, "true");
+    group.setAttribute("collapsed", "");
+    observerCb([
+      { type: "attributes", attributeName: ATTR_DRAG_COLLAPSE, target: group },
+      { type: "attributes", attributeName: "collapsed", target: group },
+    ]);
+    assert.equal(container._animations.length, 0, "drag-collapse must skip close WAAPI");
+    assert.equal(group.hasAttribute(ATTR_COLLAPSING), false);
+    assert.equal(tabs[0].hasAttribute(ATTR_FOLDER_ACTIVE), false, "drag-collapse must not keep active tab expanded");
+
+    // 2. Drop/dragend removes data-zao-drag-collapse and expands -> smooth open animation runs!
+    group.removeAttribute(ATTR_DRAG_COLLAPSE);
+    group.removeAttribute("collapsed");
+    observerCb([
+      { type: "attributes", attributeName: ATTR_DRAG_COLLAPSE, target: group },
+      { type: "attributes", attributeName: "collapsed", target: group },
+    ]);
+    assert.equal(container._animations.length, 1, "post-drop expand must run smooth open animation");
+
+    // Finish open animation
+    container._animations[0].finishNow();
+    for (const t of tabs) for (const a of t._animations) a.finishNow();
+    await new Promise((r) => setTimeout(r, 0));
+
+    // 3. Normal user collapse -> runs close animation
+    group.setAttribute("collapsed", "");
+    observerCb([{ type: "attributes", attributeName: "collapsed", target: group }]);
+    assert.equal(container._animations.length, 2, "normal collapse runs close WAAPI");
+    assert.equal(tabs[0].getAttribute(ATTR_FOLDER_ACTIVE), "true");
+
+    // Finish close animation
+    container._animations[1].finishNow();
+    for (const t of tabs) for (const a of t._animations) a.finishNow();
+    await new Promise((r) => setTimeout(r, 0));
+
+    // 4. Redundant collapsed attribute mutation when already collapsed -> NO phantom animation!
+    group.setAttribute("collapsed", "true");
+    observerCb([{ type: "attributes", attributeName: "collapsed", target: group }]);
+    assert.equal(container._animations.length, 2, "redundant collapsed write must NOT trigger phantom animation");
+
+    // 5. ATTR_HAS_SELECTED syncs on TabSelect
+    assert.equal(group.getAttribute(ATTR_HAS_SELECTED), "true");
+    tabs[0].selected = false;
+    tabs[0].removeAttribute("selected");
+    tabContainer.dispatchEvent(createMockEvent("TabSelect", tabs[1]));
+    assert.equal(group.hasAttribute(ATTR_HAS_SELECTED), false);
+  } finally {
+    teardownFolderEngine(win);
+  }
+});
+
+// ─── 3. Smooth Close & Margin-Accurate Height Measurement Tests ──────────────
+
+test("animateFolderToggle runs smooth reverse-stagger close animation with overflow-y:clip and clean teardown", async () => {
   const { group, container, tabs } = createFolderFixture({ tabCount: 3, activeIndex: 0 });
   const win = { closed: false, setTimeout, clearTimeout };
 
   animateFolderToggle(win, group, true);
 
   assert.equal(group.getAttribute(ATTR_COLLAPSING), "true");
-  assert.equal(container.style.overflow, "hidden");
+  assert.equal(container.style.overflowY, "clip", "uses overflow-y: clip so horizontal glows never clip");
+  assert.equal(container.style.overflowX, "visible");
   assert.equal(container._animations.length, 1);
   assert.deepEqual(container._animations[0].keyframes, [
     { height: "108px" },
@@ -331,6 +589,11 @@ test("animateFolderToggle runs smooth reverse-stagger close animation and cleans
     tabs[1]._animations[0].options.delay > tabs[2]._animations[0].options.delay,
     "bottom tab should tuck slightly before top tab (reverse stagger)",
   );
+  // Every child animation must finish within container duration (zero frozen tail)
+  for (const t of [tabs[1], tabs[2]]) {
+    const opt = t._animations[0].options;
+    assert.ok(opt.delay + opt.duration <= container._animations[0].options.duration);
+  }
 
   // Settle all animations and verify clean teardown
   container._animations[0].finishNow();
@@ -340,39 +603,97 @@ test("animateFolderToggle runs smooth reverse-stagger close animation and cleans
 
   assert.equal(group.hasAttribute(ATTR_COLLAPSING), false);
   assert.equal(container.style.overflow, "");
+  assert.equal(container.style.overflowX, "");
+  assert.equal(container.style.overflowY, "");
   assert.equal(container.style.height, "");
   assert.equal(container._animations[0].cancelled, true);
   assert.equal(tabs[1]._animations[0].cancelled, true);
 });
 
-// ─── 3. Rapid Toggle Interruptibility Tests ──────────────────────────────────
+test("animateFolderToggle accounts for active tab margins & container padding to prevent end-of-collapse height jump", () => {
+  const { group, container, tabs } = createFolderFixture({ tabCount: 3, activeIndex: 0 });
+  // Total scrollHeight = 3*(36+4) + 6px padding = 126px; active tab = 36+4 + 6px padding = 46px
+  container.scrollHeight = 126;
+  container._computedStyle = { paddingTop: "2px", paddingBottom: "4px", getPropertyValue: () => "" };
+  tabs[0]._computedStyle = { display: "flex", marginTop: "2px", marginBottom: "2px" };
 
-test("animateFolderToggle is fully interruptible across rapid open → close → open → close without getting stuck", async () => {
-  const { group, container, tabs } = createFolderFixture({ tabCount: 4 });
-  const win = { closed: false, setTimeout, clearTimeout };
+  const win = {
+    closed: false,
+    setTimeout,
+    clearTimeout,
+    getComputedStyle: (el) => el._computedStyle || { display: "flex", marginTop: "0px", marginBottom: "0px", getPropertyValue: () => "" },
+  };
 
-  // 1. Start closing from full height (144px)
+  animateFolderToggle(win, group, true);
+  assert.deepEqual(container._animations[0].keyframes, [
+    { height: "126px" },
+    { height: "46px" },
+  ]);
+  // Clean up timer
+  container._animations[0].finishNow();
+  tabs[1]._animations[0].finishNow();
+  tabs[2]._animations[0].finishNow();
+});
+
+// ─── 4. Rapid Toggle Interruptibility & Visual Continuity Tests ──────────────
+
+test("animateFolderToggle is fully interruptible across rapid open → close → open → close preserving child opacity/Y continuity", async () => {
+  const { group, container, tabs } = createFolderFixture({ tabCount: 12 });
+  // Simulate computed in-flight style when interrupted mid-close
+  let simulatedChildOpacity = "0.55";
+  let simulatedChildTransform = "matrix(1, 0, 0, 1, 0, -2.5)";
+  const win = {
+    closed: false,
+    setTimeout,
+    clearTimeout,
+    getComputedStyle: (el) => {
+      if (el.localName === "tab") {
+        return {
+          display: "flex",
+          marginTop: "0px",
+          marginBottom: "0px",
+          opacity: simulatedChildOpacity,
+          transform: simulatedChildTransform,
+        };
+      }
+      return { paddingTop: "0px", paddingBottom: "0px", getPropertyValue: () => "" };
+    },
+  };
+
+  // 1. Start closing from full height (432px) — all 12 tabs animate (no >8 pop-in flash)
   animateFolderToggle(win, group, true);
   assert.equal(group.getAttribute(ATTR_COLLAPSING), "true");
   const closeAnim1 = container._animations[0];
-  assert.deepEqual(closeAnim1.keyframes, [{ height: "144px" }, { height: "0px" }]);
+  assert.deepEqual(closeAnim1.keyframes, [{ height: "432px" }, { height: "0px" }]);
+  assert.equal(tabs[11]._animations.length, 1, "tabs beyond index 8 must still animate cleanly");
 
-  // 2. Interrupt mid-flight at 60px -> expand!
-  container._rectHeight = 60;
+  // 2. Interrupt mid-flight at 180px -> expand! Must continue from sampled opacity 0.55 & Y -2.5px
+  container._rectHeight = 180;
   animateFolderToggle(win, group, false);
   assert.equal(closeAnim1.cancelled, true, "prior close animation must be cancelled");
   assert.equal(group.hasAttribute(ATTR_COLLAPSING), false, "ATTR_COLLAPSING must clear immediately on expand");
   const openAnim1 = container._animations[1];
-  assert.deepEqual(openAnim1.keyframes, [{ height: "60px" }, { height: "144px" }]);
-  assert.ok(openAnim1.options.duration < 250, "mid-flight interruption scales duration proportionally");
+  assert.deepEqual(openAnim1.keyframes, [{ height: "180px" }, { height: "432px" }]);
+  assert.equal(openAnim1.options.fill, "both");
+  assert.ok(openAnim1.options.duration < 245, "mid-flight interruption scales duration proportionally");
+  assert.deepEqual(tabs[0]._animations[1].keyframes[0], {
+    opacity: 0.55,
+    transform: "translate3d(0, -2.5px, 0)",
+  });
 
-  // 3. Interrupt again at 100px -> close!
-  container._rectHeight = 100;
+  // 3. Interrupt again at 300px -> close!
+  container._rectHeight = 300;
+  simulatedChildOpacity = "0.8";
+  simulatedChildTransform = "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -1, 0, 1)";
   animateFolderToggle(win, group, true);
   assert.equal(openAnim1.cancelled, true);
   assert.equal(group.getAttribute(ATTR_COLLAPSING), "true");
   const closeAnim2 = container._animations[2];
-  assert.deepEqual(closeAnim2.keyframes, [{ height: "100px" }, { height: "0px" }]);
+  assert.deepEqual(closeAnim2.keyframes, [{ height: "300px" }, { height: "0px" }]);
+  assert.deepEqual(tabs[0]._animations[2].keyframes[0], {
+    opacity: 0.8,
+    transform: "translate3d(0, -1px, 0)",
+  });
 
   // 4. Finish final close cleanly
   closeAnim2.finishNow();
@@ -382,15 +703,14 @@ test("animateFolderToggle is fully interruptible across rapid open → close →
   await new Promise((r) => setTimeout(r, 0));
 
   assert.equal(group.hasAttribute(ATTR_COLLAPSING), false);
-  assert.equal(container.style.overflow, "");
+  assert.equal(container.style.overflowY, "");
   assert.equal(container.style.height, "");
-  // aria-hidden on tabs was never corrupted by animation
   assert.equal(tabs[0].getAttribute("aria-hidden"), "true");
 });
 
-// ─── 4. Reduced Motion & Guard Tests ─────────────────────────────────────────
+// ─── 5. Reduced Motion, Hidden Workspace & Nested Folder Guard Tests ─────────
 
-test("animateFolderToggle respects prefers-reduced-motion and guards split-view, drag-image & sidebar copies", () => {
+test("animateFolderToggle respects prefers-reduced-motion and guards split-view, drag-image, hidden workspace, collapsed parent & Library copies", () => {
   const { group, container } = createFolderFixture({ tabCount: 3 });
 
   // Reduced motion
@@ -409,6 +729,18 @@ test("animateFolderToggle respects prefers-reduced-motion and guards split-view,
   animateFolderToggle({ closed: false }, drag.group, true);
   assert.equal(drag.container._animations.length, 0);
 
+  // Inactive workspace hidden group
+  const hiddenWs = createFolderFixture({ tabCount: 2, extraGroupAttrs: { "atg-ws-hidden": "true" } });
+  animateFolderToggle({ closed: false }, hiddenWs.group, true);
+  assert.equal(hiddenWs.container._animations.length, 0);
+
+  // Nested folder inside an already-collapsed parent folder
+  const parent = createFolderFixture({ tabCount: 0, extraGroupAttrs: { collapsed: "" } });
+  const nested = createFolderFixture({ tabCount: 2 });
+  parent.container.appendChild(nested.group);
+  animateFolderToggle({ closed: false }, nested.group, true);
+  assert.equal(nested.container._animations.length, 0);
+
   // Zen Library copy (descendant of <zen-library>)
   const zenLib = createMockElement("zen-library", { id: "zen-library" });
   const libCopy = createFolderFixture({ tabCount: 2 });
@@ -417,7 +749,66 @@ test("animateFolderToggle respects prefers-reduced-motion and guards split-view,
   assert.equal(libCopy.container._animations.length, 0);
 });
 
-// ─── 5. Double-Click Rename Disabled + Context-Menu Rename Works ─────────────
+// ─── 6. Fallback SVG Upgrade When zen-folder Defines ─────────────────────────
+
+test("decorateGroup upgrades fallback SVG to native zen-folder.rawIcon once zen-folder defines", async () => {
+  const docEl = createMockElement("window");
+  const tabContainer = createMockElement("tabs", { id: "tabbrowser-tabs" });
+  const { group, header } = createFolderFixture({ tabCount: 2 });
+  tabContainer.appendChild(group);
+
+  let definedResolve;
+  const definedPromise = new Promise((r) => { definedResolve = r; });
+  let nativeRawIcon = null;
+
+  const mockDoc = {
+    documentElement: docEl,
+    body: tabContainer,
+    createElement: (tag) => createMockElement(tag),
+    createElementNS: (_ns, tag) => createMockElement(tag),
+    getElementById: () => null,
+    querySelector: (sel) => tabContainer.querySelector(sel),
+  };
+
+  class FakeMutationObserver {
+    observe() {}
+    disconnect() {}
+  }
+
+  const win = {
+    closed: false,
+    document: mockDoc,
+    gBrowser: { tabContainer },
+    MutationObserver: FakeMutationObserver,
+    customElements: {
+      get: (name) => (name === "zen-folder" && nativeRawIcon ? { rawIcon: nativeRawIcon } : undefined),
+      whenDefined: () => definedPromise,
+    },
+    setTimeout,
+    clearTimeout,
+  };
+
+  setupFolderEngine(win);
+  try {
+    const initialSvg = header.querySelector("svg");
+    assert.ok(initialSvg, "fallback SVG should render immediately");
+    assert.equal(initialSvg.getAttribute("data-zao-fallback-icon"), "true");
+
+    // Simulate zen-folder registering with native rawIcon
+    nativeRawIcon = createMockElement("svg", { attrs: { "data-native-zen-icon": "true" } });
+    definedResolve();
+    await new Promise((r) => setTimeout(r, 20));
+
+    const upgradedSvg = header.querySelector("svg");
+    assert.ok(upgradedSvg, "upgraded native SVG should exist");
+    assert.equal(upgradedSvg.getAttribute("data-native-zen-icon"), "true");
+    assert.equal(upgradedSvg.hasAttribute("data-zao-fallback-icon"), false);
+  } finally {
+    teardownFolderEngine(win);
+  }
+});
+
+// ─── 7. Double-Click Rename Disabled + Context-Menu Rename Works ─────────────
 
 test("double-click on folder header is suppressed (no inline rename), while Right-Click -> Rename works cleanly", () => {
   const docEl = createMockElement("window");
