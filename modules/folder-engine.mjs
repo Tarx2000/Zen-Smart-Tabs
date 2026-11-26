@@ -45,6 +45,8 @@ export const ATTR_FOLDER_ACTIVE = "atg-folder-active";
 export const ATTR_TAB_COUNT = "data-zao-tab-count";
 export const ATTR_FOLDER_EMOJI = "data-zao-folder-emoji";
 export const ATTR_COLLAPSING = "data-zao-collapsing";
+export const ATTR_DRAG_COLLAPSE = "data-zao-drag-collapse";
+export const ATTR_HAS_SELECTED = "data-zao-has-selected";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const FOLDER_EMOJIS_KEY = "zen-tab-sorting-folder-emojis-v1";
@@ -55,6 +57,7 @@ const COLLAPSED_GROUP_SELECTOR = "tab-group[collapsed]:not([split-view-group])";
 
 const WINDOW_ENGINE_STATE = new WeakMap();
 const ACTIVE_TOGGLE_ANIMS = new WeakMap();
+const LAST_COLLAPSED_STATE = new WeakMap();
 
 /**
  * Crisp built-in Zen-compatible folder SVG matching Zen's `.back`/`.front`/
@@ -387,74 +390,215 @@ const resolveFolderEasing = (win, group) => {
   return SETTLE_EASE;
 };
 
+const clearContainerAnimStyles = (container) => {
+  if (!container?.style) return;
+  container.style.removeProperty?.("overflow");
+  container.style.removeProperty?.("overflow-x");
+  container.style.removeProperty?.("overflow-y");
+  container.style.removeProperty?.("height");
+  container.style.removeProperty?.("will-change");
+};
+
 const cancelActiveToggleAnimation = (group) => {
   const active = ACTIVE_TOGGLE_ANIMS.get(group);
-  if (!active) return;
-  ACTIVE_TOGGLE_ANIMS.delete(group);
-  active.cancel();
+  if (active) {
+    ACTIVE_TOGGLE_ANIMS.delete(group);
+    active.cancel();
+    return;
+  }
+  const container = group?.querySelector?.(":scope > .tab-group-container");
+  clearContainerAnimStyles(container);
+  group?.removeAttribute?.(ATTR_COLLAPSING);
+};
+
+const parseCssPx = (value) => {
+  const n = Number.parseFloat(value);
+  return Number.isFinite(n) ? n : 0;
+};
+
+const parseTranslateY = (transformValue) => {
+  if (!transformValue || transformValue === "none") return 0;
+  const m3d = transformValue.match(/^matrix3d\(([^)]+)\)$/);
+  if (m3d) {
+    const parts = m3d[1].split(",").map((v) => Number.parseFloat(v.trim()));
+    return Number.isFinite(parts[13]) ? parts[13] : 0;
+  }
+  const m2d = transformValue.match(/^matrix\(([^)]+)\)$/);
+  if (m2d) {
+    const parts = m2d[1].split(",").map((v) => Number.parseFloat(v.trim()));
+    return Number.isFinite(parts[5]) ? parts[5] : 0;
+  }
+  return 0;
+};
+
+const sampleChildVisualState = (win, el) => {
+  try {
+    const cs = win?.getComputedStyle?.(el);
+    if (!cs) return null;
+    const rawOpacity = Number.parseFloat(cs.opacity);
+    const opacity = Number.isFinite(rawOpacity) ? Math.max(0, Math.min(1, rawOpacity)) : null;
+    const y = parseTranslateY(cs.transform);
+    return { opacity, y };
+  } catch {
+    return null;
+  }
+};
+
+const measureChildOuterHeight = (win, child) => {
+  if (!child || child.hidden || child.hasAttribute?.("zen-empty-tab")) return 0;
+  if (child.classList?.contains?.("zen-tab-group-start")) return 0;
+  let cs = null;
+  try {
+    cs = win?.getComputedStyle?.(child) || null;
+  } catch {}
+  if (cs?.display === "none") return 0;
+  const rectHeight = child.getBoundingClientRect?.().height || 0;
+  if (rectHeight <= 0) return 0;
+  const marginY = cs ? Math.max(0, parseCssPx(cs.marginTop)) + Math.max(0, parseCssPx(cs.marginBottom)) : 0;
+  return rectHeight + marginY;
+};
+
+const measureContainerVerticalPadding = (win, container) => {
+  try {
+    const cs = win?.getComputedStyle?.(container);
+    if (!cs) return 0;
+    return Math.max(0, parseCssPx(cs.paddingTop)) + Math.max(0, parseCssPx(cs.paddingBottom));
+  } catch {
+    return 0;
+  }
+};
+
+const measureActiveRemainderHeight = (win, container, animatedSet) => {
+  let visibleRemainderCount = 0;
+  let sum = 0;
+  for (const child of Array.from(container.children || [])) {
+    if (animatedSet.has(child)) continue;
+    const h = measureChildOuterHeight(win, child);
+    if (h > 0) {
+      visibleRemainderCount += 1;
+      sum += h;
+    }
+  }
+  if (visibleRemainderCount > 0) {
+    sum += measureContainerVerticalPadding(win, container);
+  }
+  return Math.max(0, Math.round(sum));
+};
+
+const isGroupVisuallyHidden = (group) => {
+  if (!group) return true;
+  if (group.hasAttribute?.("atg-ws-hidden")) return true;
+  let parent = getDomParentGroup(group);
+  while (parent) {
+    if (parent.hasAttribute?.("collapsed") || parent.hasAttribute?.("atg-ws-hidden")) {
+      return true;
+    }
+    parent = getDomParentGroup(parent);
+  }
+  return false;
 };
 
 /**
  * Q4: GPU-smooth collapse/expand transition using one-shot container height
  * measurement + WAAPI `transform: translate3d(0, -6px, 0)` + `opacity` stagger
- * on non-active child tabs. Keeps `[atg-folder-active]` tabs rock-steady and
- * never uses `max-height: 4000px`.
+ * on non-active child tabs. Keeps `[atg-folder-active]` tabs rock-steady,
+ * preserves in-flight child visual continuity across rapid clicks, uses
+ * `overflow-y: clip` so horizontal tab glows never clip, and immediately yields
+ * to `data-zao-drag-collapse` for compact single-row drag measurement.
  */
 export const animateFolderToggle = (win, group, collapsed) => {
+  const container = group?.querySelector?.(":scope > .tab-group-container") || null;
+
+  // Cooperate immediately with @folder-drag's auto-collapse contract: cancel
+  // any in-flight toggle animation, clear ATTR_COLLAPSING and inline height/overflow,
+  // and skip the slow close WAAPI so drag geometry measures compactly right away.
   if (
     !group?.isConnected ||
     win?.closed ||
     isSidebarCopy(group) ||
     group.hasAttribute?.("split-view-group") ||
-    group.hasAttribute?.("drag-image")
+    group.hasAttribute?.("drag-image") ||
+    group.hasAttribute?.(ATTR_DRAG_COLLAPSE) ||
+    isGroupVisuallyHidden(group)
   ) {
+    cancelActiveToggleAnimation(group);
+    clearContainerAnimStyles(container);
     group?.removeAttribute?.(ATTR_COLLAPSING);
     return;
   }
 
-  const container = group.querySelector?.(":scope > .tab-group-container");
+  const childItems = container
+    ? Array.from(container.children || []).filter((child) => {
+        const tag = (child.localName || child.tagName || "").toLowerCase();
+        if (tag !== "tab" && tag !== "tab-group") return false;
+        if (child.hasAttribute?.("zen-empty-tab")) return false;
+        // Keep active tabs (and nested groups containing one) completely steady!
+        if (
+          child.selected ||
+          child.hasAttribute?.("selected") ||
+          child.hasAttribute?.(ATTR_FOLDER_ACTIVE) ||
+          (tag === "tab-group" && child.querySelector?.(`tab[selected], tab[${ATTR_FOLDER_ACTIVE}]`))
+        ) {
+          return false;
+        }
+        return true;
+      })
+    : [];
+
   const hadActiveAnim = ACTIVE_TOGGLE_ANIMS.has(group);
+  const reducedMotion = prefersReducedMotion(win);
+
+  // When interrupting an in-flight expand with a collapse, `[collapsed]` is
+  // already set on `group`. Mark ATTR_COLLAPSING *before* any layout/style read
+  // so Gecko does not flush `display: none !important` and cancel the in-flight
+  // child WAAPI animations before we sample their live height, opacity & Y.
+  if (collapsed && hadActiveAnim && !reducedMotion && container && childItems.length > 0) {
+    group.setAttribute(ATTR_COLLAPSING, "true");
+  }
+
   const inFlightHeight =
     hadActiveAnim && container
       ? Math.max(0, Math.round(container.getBoundingClientRect?.().height || 0))
       : null;
 
+  // Sample in-flight child opacity & Y offset BEFORE cancelling so rapid
+  // open↔close↔open reversals continue seamlessly without a 0/1 opacity blink.
+  const inFlightChildStates = new Map();
+  if (hadActiveAnim && !reducedMotion && childItems.length > 0) {
+    for (const item of childItems) {
+      const sample = sampleChildVisualState(win, item);
+      if (sample) inFlightChildStates.set(item, sample);
+    }
+  }
+
   cancelActiveToggleAnimation(group);
 
-  if (prefersReducedMotion(win)) {
+  if (reducedMotion) {
+    clearContainerAnimStyles(container);
     group.removeAttribute?.(ATTR_COLLAPSING);
     return;
   }
 
-  if (!container || typeof container.animate !== "function") {
+  if (!container || typeof container.animate !== "function" || childItems.length === 0) {
+    clearContainerAnimStyles(container);
     group.removeAttribute?.(ATTR_COLLAPSING);
     return;
   }
 
-  const childItems = Array.from(container.children || []).filter((child) => {
-    const tag = (child.localName || child.tagName || "").toLowerCase();
-    if (tag !== "tab" && tag !== "tab-group") return false;
-    if (child.hasAttribute?.("zen-empty-tab")) return false;
-    // Keep active tabs (and nested groups containing one) completely steady!
-    if (
-      child.selected ||
-      child.hasAttribute?.("selected") ||
-      child.hasAttribute?.(ATTR_FOLDER_ACTIVE) ||
-      (tag === "tab-group" && child.querySelector?.(`tab[selected], tab[${ATTR_FOLDER_ACTIVE}]`))
-    ) {
-      return false;
-    }
-    return true;
-  });
-
-  if (childItems.length === 0) {
+  // Re-assert ATTR_COLLAPSING immediately after cancelling the prior animation
+  // and BEFORE resolveFolderEasing() calls getComputedStyle(group), avoiding
+  // any intermediate style flush that could apply `display: none`.
+  if (collapsed) {
+    group.setAttribute(ATTR_COLLAPSING, "true");
+  } else {
     group.removeAttribute?.(ATTR_COLLAPSING);
-    return;
   }
 
+  const animatedSet = new Set(childItems);
   const easing = resolveFolderEasing(win, group);
-  const baseDuration = collapsed ? 220 : 250;
+  const baseDuration = collapsed ? 215 : 245;
   let duration = baseDuration;
+  let interruptionRatio = 1;
   const anims = [];
   let finished = false;
   let safetyTimer = null;
@@ -472,8 +616,7 @@ export const animateFolderToggle = (win, group, collapsed) => {
       try { a.cancel(); } catch {}
     }
     anims.length = 0;
-    container.style.removeProperty("overflow");
-    container.style.removeProperty("height");
+    clearContainerAnimStyles(container);
     group.removeAttribute?.(ATTR_COLLAPSING);
     if (ACTIVE_TOGGLE_ANIMS.get(group)?.cancel === cleanup) {
       ACTIVE_TOGGLE_ANIMS.delete(group);
@@ -483,14 +626,15 @@ export const animateFolderToggle = (win, group, collapsed) => {
   ACTIVE_TOGGLE_ANIMS.set(group, { cancel: cleanup });
 
   try {
+    let maxAnimEndMs = duration;
+    const maxAnimated = Math.min(childItems.length, 16);
+    const maxStaggerSlots = Math.min(maxAnimated, 8);
+
     if (collapsed) {
       // Hold non-active items visible during the collapse animation, then release.
       group.setAttribute(ATTR_COLLAPSING, "true");
       const fullHeight = Math.max(0, Math.round(container.scrollHeight || 0));
-      const activeHeight = Array.from(container.children || []).reduce((sum, child) => {
-        if (childItems.includes(child)) return sum;
-        return sum + Math.round(child.getBoundingClientRect?.().height || 0);
-      }, 0);
+      const activeHeight = Math.min(fullHeight, measureActiveRemainderHeight(win, container, animatedSet));
 
       const startHeight =
         inFlightHeight !== null && inFlightHeight > activeHeight && inFlightHeight < fullHeight
@@ -499,40 +643,52 @@ export const animateFolderToggle = (win, group, collapsed) => {
 
       if (startHeight > activeHeight) {
         if (startHeight < fullHeight && fullHeight > activeHeight) {
-          const ratio = (startHeight - activeHeight) / (fullHeight - activeHeight);
-          duration = Math.max(120, Math.round(baseDuration * ratio));
+          interruptionRatio = (startHeight - activeHeight) / (fullHeight - activeHeight);
+          duration = Math.max(105, Math.round(baseDuration * interruptionRatio));
         }
-        container.style.overflow = "hidden";
+        // Clip vertically without clipping horizontal Zen tab glows/shadows.
+        container.style.overflowY = "clip";
+        container.style.overflowX = "visible";
         const cAnim = container.animate(
           [{ height: `${startHeight}px` }, { height: `${activeHeight}px` }],
           { duration, easing, fill: "forwards" },
         );
         anims.push(cAnim);
+        maxAnimEndMs = Math.max(maxAnimEndMs, duration);
       }
 
-      const maxAnimated = Math.min(childItems.length, 8);
+      const maxStaggerBudget = Math.min(44, Math.floor(duration * 0.24));
+      const staggerStep =
+        maxStaggerSlots > 1
+          ? Math.max(3, Math.min(8, Math.floor((maxStaggerBudget * interruptionRatio) / (maxStaggerSlots - 1))))
+          : 0;
+
       for (let i = 0; i < maxAnimated; i++) {
         const item = childItems[i];
         if (typeof item.animate !== "function") continue;
-        const reverseIdx = maxAnimated - 1 - i;
-        const delay = Math.min(reverseIdx * 8, 48);
-        const itemDuration = Math.max(110, duration - delay - 16);
+        // Bottom-most items tuck slightly ahead of top items; items beyond the
+        // stagger window share the earliest slot so they never pop out late.
+        const slotIdx = Math.min(i, maxStaggerSlots - 1);
+        const reverseIdx = maxStaggerSlots - 1 - slotIdx;
+        const delay = Math.min(reverseIdx * staggerStep, maxStaggerBudget);
+        const itemDuration = Math.max(80, duration - delay - 10);
+        const sampled = inFlightChildStates.get(item);
+        const startOpacity = sampled?.opacity != null ? sampled.opacity : 1;
+        const startY = sampled ? Math.max(-6, Math.min(0, sampled.y)) : 0;
         const a = item.animate(
           [
-            { opacity: 1, transform: "translate3d(0, 0, 0)" },
+            { opacity: startOpacity, transform: `translate3d(0, ${startY}px, 0)` },
             { opacity: 0, transform: "translate3d(0, -6px, 0)" },
           ],
           { duration: itemDuration, delay, easing, fill: "forwards" },
         );
         anims.push(a);
+        maxAnimEndMs = Math.max(maxAnimEndMs, delay + itemDuration);
       }
     } else {
       group.removeAttribute?.(ATTR_COLLAPSING);
       const targetHeight = Math.max(0, Math.round(container.scrollHeight || 0));
-      const activeHeight = Array.from(container.children || []).reduce((sum, child) => {
-        if (childItems.includes(child)) return sum;
-        return sum + Math.round(child.getBoundingClientRect?.().height || 0);
-      }, 0);
+      const activeHeight = Math.min(targetHeight, measureActiveRemainderHeight(win, container, animatedSet));
 
       const startHeight =
         inFlightHeight !== null && inFlightHeight > activeHeight && inFlightHeight < targetHeight
@@ -541,30 +697,43 @@ export const animateFolderToggle = (win, group, collapsed) => {
 
       if (targetHeight > startHeight) {
         if (startHeight > activeHeight && targetHeight > activeHeight) {
-          const ratio = (targetHeight - startHeight) / (targetHeight - activeHeight);
-          duration = Math.max(120, Math.round(baseDuration * ratio));
+          interruptionRatio = (targetHeight - startHeight) / (targetHeight - activeHeight);
+          duration = Math.max(115, Math.round(baseDuration * interruptionRatio));
         }
-        container.style.overflow = "hidden";
+        container.style.overflowY = "clip";
+        container.style.overflowX = "visible";
         const cAnim = container.animate(
           [{ height: `${startHeight}px` }, { height: `${targetHeight}px` }],
-          { duration, easing },
+          { duration, easing, fill: "both" },
         );
         anims.push(cAnim);
+        maxAnimEndMs = Math.max(maxAnimEndMs, duration);
       }
 
-      const maxAnimated = Math.min(childItems.length, 8);
+      const maxStaggerBudget = Math.min(72, Math.floor(duration * 0.34));
+      const staggerStep =
+        maxStaggerSlots > 1
+          ? Math.max(4, Math.min(12, Math.floor((maxStaggerBudget * interruptionRatio) / (maxStaggerSlots - 1))))
+          : 0;
+
       for (let i = 0; i < maxAnimated; i++) {
         const item = childItems[i];
         if (typeof item.animate !== "function") continue;
-        const delay = Math.min(i * 14, 98);
+        const slotIdx = Math.min(i, maxStaggerSlots - 1);
+        const delay = Math.min(slotIdx * staggerStep, maxStaggerBudget);
+        const itemDuration = Math.max(120, duration - delay);
+        const sampled = inFlightChildStates.get(item);
+        const startOpacity = sampled?.opacity != null ? sampled.opacity : 0;
+        const startY = sampled ? Math.max(-6, Math.min(0, sampled.y)) : -6;
         const a = item.animate(
           [
-            { opacity: 0, transform: "translate3d(0, -6px, 0)" },
+            { opacity: startOpacity, transform: `translate3d(0, ${startY}px, 0)` },
             { opacity: 1, transform: "translate3d(0, 0, 0)" },
           ],
-          { duration: Math.max(160, duration - delay * 0.3), delay, easing, fill: "backwards" },
+          { duration: itemDuration, delay, easing, fill: "backwards" },
         );
         anims.push(a);
+        maxAnimEndMs = Math.max(maxAnimEndMs, delay + itemDuration);
       }
     }
 
@@ -573,7 +742,7 @@ export const animateFolderToggle = (win, group, collapsed) => {
       return;
     }
 
-    safetyTimer = setTimer(cleanup, duration + 160);
+    safetyTimer = setTimer(cleanup, maxAnimEndMs + 140);
     Promise.allSettled(anims.map((a) => a.finished)).then(cleanup);
   } catch {
     cleanup();
@@ -623,6 +792,19 @@ export const startInlineRename = (win, group, { selectAll = true } = {}) => {
         try { group.label = next; } catch { group.setAttribute?.("label", next); }
         saveGroupState(win);
         if (group.id) syncFolderRenameToWindows(win, group.id, next);
+        const header = labelEl.parentElement;
+        if (!prefersReducedMotion(win) && typeof header?.animate === "function") {
+          try {
+            header.animate(
+              [
+                { transform: "scale(1)" },
+                { transform: "scale(0.985)" },
+                { transform: "scale(1)" },
+              ],
+              { duration: 200, easing: SETTLE_EASE },
+            );
+          } catch {}
+        }
       }
     }
   };
@@ -798,12 +980,18 @@ export const setupFolderEngine = (win = globalThis.window) => {
 
   const updateGroupIconState = (group) => {
     if (!isPlainTabGroup(group)) return;
+    const collapsed = group.hasAttribute?.("collapsed");
+    const hasSelected = Boolean(group.querySelector?.("tab[selected]"));
+    if (hasSelected) group.setAttribute?.(ATTR_HAS_SELECTED, "true");
+    else group.removeAttribute?.(ATTR_HAS_SELECTED);
+
     const svg = group.querySelector?.(":scope > .tab-group-label-container > .tab-group-folder-icon > svg");
     if (!svg) return;
-    const collapsed = group.hasAttribute?.("collapsed");
     svg.setAttribute("state", collapsed ? "close" : "open");
     const hasActive =
-      collapsed && Boolean(group.querySelector?.(`tab[selected], tab[${ATTR_FOLDER_ACTIVE}]`));
+      collapsed &&
+      !group.hasAttribute?.(ATTR_DRAG_COLLAPSE) &&
+      (hasSelected || Boolean(group.querySelector?.(`tab[${ATTR_FOLDER_ACTIVE}]`)));
     svg.setAttribute("active", hasActive ? "true" : "false");
   };
 
@@ -847,7 +1035,9 @@ export const setupFolderEngine = (win = globalThis.window) => {
     const labelContainer = group.querySelector?.(":scope > .tab-group-label-container");
     if (!labelContainer) return;
 
-    if (group.hasAttribute?.("collapsed")) markSelectedTabsInGroup(group);
+    if (group.hasAttribute?.("collapsed") && !group.hasAttribute?.(ATTR_DRAG_COLLAPSE)) {
+      markSelectedTabsInGroup(group);
+    }
 
     let holder = labelContainer.querySelector?.(":scope > .tab-group-folder-icon");
     if (!holder) {
@@ -857,12 +1047,22 @@ export const setupFolderEngine = (win = globalThis.window) => {
       holder.className = "tab-group-folder-icon";
       labelContainer.prepend(holder);
     }
-    if (!holder.querySelector?.("svg")) {
+    const existingSvg = holder.querySelector?.("svg");
+    if (!existingSvg) {
       const iconNode = createFolderIconNode();
       if (iconNode) holder.appendChild(iconNode);
+    } else if (existingSvg.hasAttribute?.("data-zao-fallback-icon") && getIconTemplate()) {
+      const upgraded = createFolderIconNode();
+      if (upgraded && !upgraded.hasAttribute?.("data-zao-fallback-icon")) {
+        try { existingSvg.remove?.(); } catch {}
+        holder.appendChild(upgraded);
+      }
     }
 
     group.setAttribute(ATTR_FOLDER_LOOK, "true");
+    if (!LAST_COLLAPSED_STATE.has(group)) {
+      LAST_COLLAPSED_STATE.set(group, Boolean(group.hasAttribute?.("collapsed")));
+    }
 
     // Reapply persisted emoji/color if present for this group ID.
     if (group.id) {
@@ -901,7 +1101,18 @@ export const setupFolderEngine = (win = globalThis.window) => {
   };
 
   const onGroupCollapsedChanged = (group) => {
-    const collapsed = group.hasAttribute?.("collapsed");
+    const collapsed = Boolean(group.hasAttribute?.("collapsed"));
+    const prevCollapsed = LAST_COLLAPSED_STATE.get(group);
+    LAST_COLLAPSED_STATE.set(group, collapsed);
+
+    // Drag-collapse contract: cancel in-flight toggle animation immediately and
+    // skip slow close WAAPI + active-tab reveal so compact geometry is instant.
+    if (group.hasAttribute?.(ATTR_DRAG_COLLAPSE)) {
+      cancelActiveToggleAnimation(group);
+      updateGroupStateWithAncestors(group);
+      return;
+    }
+
     if (collapsed) {
       markSelectedTabsInGroup(group);
     } else {
@@ -912,6 +1123,9 @@ export const setupFolderEngine = (win = globalThis.window) => {
       }
     }
     updateGroupStateWithAncestors(group);
+
+    // Ignore redundant attribute re-writes that did not change collapsed state.
+    if (prevCollapsed !== undefined && prevCollapsed === collapsed) return;
     animateFolderToggle(win, group, collapsed);
   };
 
@@ -1013,7 +1227,15 @@ export const setupFolderEngine = (win = globalThis.window) => {
     clearBtn.className = "zao-mf-item";
     clearBtn.textContent = txt("emojiClear", win);
 
+    let closed = false;
+    let attachTimer = null;
     const close = () => {
+      if (closed) return;
+      closed = true;
+      if (attachTimer != null) {
+        clearTimer(attachTimer);
+        attachTimer = null;
+      }
       doc.removeEventListener("mousedown", onOutside, true);
       pop.remove();
     };
@@ -1039,9 +1261,13 @@ export const setupFolderEngine = (win = globalThis.window) => {
     pop.append(input, clearBtn);
     (doc.body || doc.documentElement).appendChild(pop);
     const rect = anchor.getBoundingClientRect?.() || { left: 120, bottom: 120 };
-    pop.style.left = `${Math.max(10, Math.round(rect.left))}px`;
-    pop.style.top = `${Math.max(10, Math.round((rect.bottom || rect.top || 100) + 6))}px`;
-    setTimer(() => {
+    const maxLeft = Math.max(10, (win.innerWidth || 1024) - 230);
+    const maxTop = Math.max(10, (win.innerHeight || 768) - 110);
+    pop.style.left = `${Math.min(maxLeft, Math.max(10, Math.round(rect.left)))}px`;
+    pop.style.top = `${Math.min(maxTop, Math.max(10, Math.round((rect.bottom || rect.top || 100) + 6)))}px`;
+    attachTimer = setTimer(() => {
+      attachTimer = null;
+      if (closed || !pop.isConnected) return;
       doc.addEventListener("mousedown", onOutside, true);
       input.focus?.();
     }, 0);
@@ -1363,15 +1589,18 @@ export const setupFolderEngine = (win = globalThis.window) => {
     const container = win.gBrowser?.tabContainer;
     if (!container) return;
 
-    // Targeted MutationObserver ONLY on tabContainer for `collapsed` attribute
-    // toggles and added/removed tab-groups (never observes document.body!).
+    // Targeted MutationObserver ONLY on tabContainer for `collapsed` /
+    // `data-zao-drag-collapse` toggles and added/removed tab-groups.
     state.tabObserver = new win.MutationObserver((mutations) => {
       let needsRefresh = false;
       const immediateGroups = new Set();
       const collapsedGroups = new Set();
+      const dragCollapseGroups = new Set();
       for (const m of mutations) {
         if (m.type === "attributes" && m.attributeName === "collapsed" && isPlainTabGroup(m.target)) {
           collapsedGroups.add(m.target);
+        } else if (m.type === "attributes" && m.attributeName === ATTR_DRAG_COLLAPSE && isPlainTabGroup(m.target)) {
+          dragCollapseGroups.add(m.target);
         } else if (m.type === "childList") {
           const targetGroup = isPlainTabGroup(m.target)
             ? m.target
@@ -1402,6 +1631,14 @@ export const setupFolderEngine = (win = globalThis.window) => {
           }
         }
       }
+      for (const group of dragCollapseGroups) {
+        if (group.hasAttribute?.(ATTR_DRAG_COLLAPSE)) {
+          cancelActiveToggleAnimation(group);
+        }
+        if (!collapsedGroups.has(group)) {
+          updateGroupStateWithAncestors(group);
+        }
+      }
       for (const group of collapsedGroups) {
         onGroupCollapsedChanged(group);
       }
@@ -1414,13 +1651,14 @@ export const setupFolderEngine = (win = globalThis.window) => {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ["collapsed"],
+      attributeFilter: ["collapsed", ATTR_DRAG_COLLAPSE],
     });
 
     // Active tab tracking inside collapsed folders
     listen(container, "TabSelect", (event) => {
       const tab = event.target;
-      if (tab?.closest?.(COLLAPSED_GROUP_SELECTOR)) {
+      const collapsedGroup = tab?.closest?.(COLLAPSED_GROUP_SELECTOR);
+      if (collapsedGroup && !collapsedGroup.hasAttribute?.(ATTR_DRAG_COLLAPSE)) {
         const tabs = tab.group?.hasAttribute?.("split-view-group")
           ? Array.from(tab.group.querySelectorAll("tab"))
           : [tab];
@@ -1569,9 +1807,11 @@ export const setupFolderEngine = (win = globalThis.window) => {
       }
       for (const el of root.querySelectorAll?.(`[${ATTR_FOLDER_LOOK}]`) || []) {
         cancelActiveToggleAnimation(el);
+        LAST_COLLAPSED_STATE.delete(el);
         el.removeAttribute(ATTR_FOLDER_LOOK);
         el.removeAttribute(ATTR_TAB_COUNT);
         el.removeAttribute(ATTR_COLLAPSING);
+        el.removeAttribute(ATTR_HAS_SELECTED);
       }
       for (const el of root.querySelectorAll?.(`[${ATTR_FOLDER_ACTIVE}]`) || []) {
         el.removeAttribute(ATTR_FOLDER_ACTIVE);
