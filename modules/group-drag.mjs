@@ -214,6 +214,52 @@ export const resolveTargetIndex = ({
 };
 
 /**
+ * Pure helper: map the authoritative live visual gap `(items, originIndex, targetIndex)`
+ * directly to a WYSIWYG Zen drop placement (`dropElement`, `dropBefore`, `animDropElementIndex`,
+ * and `anchorItem`) so drops land in the exact open slot shown to the user even when
+ * Zen's native `_animateTabMove` miscalculates shifted sibling coordinates.
+ *
+ * @param {object} params
+ * @param {Array<{el: object, top?: number, bottom?: number, left?: number, width?: number}>} params.items
+ * @param {number} params.originIndex
+ * @param {number} params.targetIndex
+ * @returns {{dropElement: object|null, dropBefore: boolean|undefined, animDropElementIndex: number|undefined, anchorItem: object|null}}
+ */
+export const resolveDropPlacementFromSlot = ({ items, originIndex, targetIndex } = {}) => {
+  if (!Array.isArray(items) || items.length === 0 || !Number.isInteger(targetIndex) || targetIndex < 0) {
+    return { dropElement: null, dropBefore: undefined, animDropElementIndex: undefined, anchorItem: null };
+  }
+
+  const hasOrigin = Number.isInteger(originIndex) && originIndex >= 0 && originIndex < items.length;
+  if (hasOrigin && targetIndex === originIndex) {
+    return { dropElement: null, dropBefore: undefined, animDropElementIndex: undefined, anchorItem: null };
+  }
+
+  const siblings = hasOrigin ? items.filter((_, i) => i !== originIndex) : items;
+  if (siblings.length === 0) {
+    return { dropElement: null, dropBefore: undefined, animDropElementIndex: undefined, anchorItem: null };
+  }
+
+  let anchorItem;
+  let dropBefore;
+  if (targetIndex < siblings.length) {
+    anchorItem = siblings[targetIndex];
+    dropBefore = true;
+  } else {
+    anchorItem = siblings[siblings.length - 1];
+    dropBefore = false;
+  }
+
+  const dropElement = anchorItem?.el || null;
+  const baseIdx = dropElement?.labelElement?.elementIndex ?? dropElement?.elementIndex;
+  const animDropElementIndex = Number.isInteger(baseIdx)
+    ? baseIdx + (dropBefore ? 0 : 1)
+    : undefined;
+
+  return { dropElement, dropBefore, animDropElementIndex, anchorItem };
+};
+
+/**
  * Pure helper: compute smooth vertical edge auto-scroll velocity (px/frame).
  *
  * @param {object} params
@@ -569,9 +615,30 @@ export const setupGroupDrag = (win = globalThis.window) => {
     return { before, bounds: outerBounds || headerRect || null };
   };
 
+  const isEssentialsTarget = (node) =>
+    Boolean(
+      node?.hasAttribute?.("zen-essential") ||
+      node?.closest?.("#zen-essentials, .zen-essentials-container"),
+    );
+
+  const isCrossSectionNode = (draggedPinned, node) => {
+    if (!node) return false;
+    if (isEssentialsTarget(node)) return true;
+    const outer = findOutermostFolder(node);
+    if (outer) return isFolderPinned(outer) !== draggedPinned;
+    const tab = tagOf(node) === "tab" ? node : node.closest?.("tab") || null;
+    if (tab && typeof tab.pinned === "boolean") {
+      return Boolean(tab.pinned) !== draggedPinned;
+    }
+    if (!draggedPinned && node.closest?.(".zen-workspace-pinned-tabs-section")) return true;
+    if (draggedPinned && node.closest?.(".zen-workspace-normal-tabs-section")) return true;
+    return false;
+  };
+
   /**
    * Enforce the hard anti-nesting & pinned-section compatibility invariant on
-   * Zen's `_dragData` in both `handle_dragover` and `handle_drop`.
+   * Zen's `_dragData` in both `handle_dragover` and `handle_drop` (and as
+   * standalone fallback when `activeDrag` is inactive).
    */
   const sanitizeFolderDropData = (data, draggedFolder, event) => {
     if (!data || !draggedFolder) return null;
@@ -581,6 +648,19 @@ export const setupGroupDrag = (win = globalThis.window) => {
 
     const draggedPinned = isFolderPinned(draggedFolder);
 
+    if (isEssentialsTarget(event?.target) || isEssentialsTarget(data.dropElement)) {
+      data.dropElement = null;
+      data.dropBefore = undefined;
+      return { outerFolder: null, crossSectionBlocked: true, before: false, bounds: null };
+    }
+
+    if (event?.target && isCrossSectionNode(draggedPinned, event.target)) {
+      const targetOuter = findOutermostFolder(event.target);
+      data.dropElement = null;
+      data.dropBefore = undefined;
+      return { outerFolder: targetOuter, crossSectionBlocked: true, before: false, bounds: null };
+    }
+
     let outerFolder = data.dropElement ? findOutermostFolder(data.dropElement) : null;
     if (!outerFolder && event?.target) {
       outerFolder = findOutermostFolder(event.target);
@@ -589,7 +669,7 @@ export const setupGroupDrag = (win = globalThis.window) => {
     if (!outerFolder || outerFolder === draggedFolder || draggedFolder.contains?.(outerFolder)) {
       // Also guard cross-section drops onto a non-folder tab (e.g. zen-folder over unpinned tab).
       const dropEl = data.dropElement;
-      if (dropEl && typeof dropEl.pinned === "boolean" && Boolean(dropEl.pinned) !== draggedPinned) {
+      if (dropEl && isCrossSectionNode(draggedPinned, dropEl)) {
         data.dropElement = null;
         data.dropBefore = undefined;
         return { outerFolder: null, crossSectionBlocked: true, before: false, bounds: null };
@@ -613,6 +693,34 @@ export const setupGroupDrag = (win = globalThis.window) => {
       data.animDropElementIndex = baseIdx + (before ? 0 : 1);
     }
     return { outerFolder, crossSectionBlocked: false, before, bounds };
+  };
+
+  const syncDropDataFromSlot = (data, snapshot, targetIndex) => {
+    const placement = resolveDropPlacementFromSlot({
+      items: snapshot?.items,
+      originIndex: snapshot?.originIndex ?? -1,
+      targetIndex,
+    });
+    if (data) {
+      data.shouldDropIntoCollapsedTabGroup = false;
+      data.shouldCreateGroupOnDrop = false;
+      data.expandGroupOnDrop = false;
+      data.dropElement = placement.dropElement;
+      data.dropBefore = placement.dropBefore;
+      if (Number.isInteger(placement.animDropElementIndex)) {
+        data.animDropElementIndex = placement.animDropElementIndex;
+      }
+    }
+    let indicatorPos = null;
+    const anchor = placement.anchorItem;
+    if (placement.dropElement && anchor && Number.isFinite(anchor.top) && Number.isFinite(anchor.bottom) && anchor.height >= 2) {
+      indicatorPos = {
+        left: (anchor.left || 0) + 2,
+        width: Math.max(0, (anchor.width || 0) - 4),
+        top: placement.dropBefore ? anchor.top : anchor.bottom,
+      };
+    }
+    return { ...placement, indicatorPos };
   };
 
   const snapshotContainer = (container, draggedFolder, prevShifted, activeSession = null) => {
@@ -1260,6 +1368,8 @@ export const setupGroupDrag = (win = globalThis.window) => {
       shiftedNodes: new Map(),
       lastTargetIndex: originSnapshot.originIndex,
       lastContainer: originContainer,
+      leftStrip: false,
+      sawDragOver: false,
       autoScrollRaf: null,
       autoScrollTarget: null,
       autoScrollVelocity: 0,
@@ -1328,9 +1438,29 @@ export const setupGroupDrag = (win = globalThis.window) => {
     }
 
     const target = event?.target;
+    const draggedPinned = isFolderPinned(activeDrag.folder);
+    const outsideStrip = Boolean(
+      target &&
+      tabContainer &&
+      typeof tabContainer.contains === "function" &&
+      !tabContainer.contains(target),
+    );
+    if (outsideStrip || (target && isCrossSectionNode(draggedPinned, target))) {
+      stopAutoScroll(activeDrag);
+      if (activeDrag.activeSnapshot) {
+        const zeros = new Array(activeDrag.activeSnapshot.items.length).fill(0);
+        applySiblingOffsets(activeDrag, activeDrag.activeSnapshot, zeros);
+        activeDrag.lastTargetIndex = activeDrag.activeSnapshot.originIndex;
+      }
+      activeDrag.leftStrip = true;
+      return;
+    }
+
     const container = resolveHoverContainer(target, activeDrag);
     if (!container) return;
 
+    activeDrag.leftStrip = false;
+    activeDrag.sawDragOver = true;
     updateAutoScroll(activeDrag, container, event?.clientY);
 
     let snapshot = activeDrag.snapshots.get(container);
@@ -1424,32 +1554,62 @@ export const setupGroupDrag = (win = globalThis.window) => {
     const draggedFolder = draggingFolder ? getDraggedFolderNode(dragged) : null;
 
     if (draggingFolder) {
+      const data = dragged?._dragData;
+      const draggedPinned = isFolderPinned(draggedFolder);
+      const targetCrossSection = Boolean(event?.target && isCrossSectionNode(draggedPinned, event.target));
+
+      if (activeDrag) {
+        // Re-apply after nativeOver BEFORE syncing drop data so activeDrag's live
+        // visual gap is up-to-date and drives WYSIWYG dropElement/dropBefore.
+        lastHandledDragEvent = null;
+        updateFolderDragPreview(event);
+      }
+
       try {
         // Never allow native folder-hover lid highlights or drop-into attributes during folder drags.
         win.gZenFolders?.highlightGroupOnDragOver?.(null);
         win.gBrowser.tabContainer.removeAttribute("movingtab-addToGroup");
         win.gBrowser.tabContainer.removeAttribute("movingtab-group");
 
-        const data = dragged?._dragData;
-        const sanitized = sanitizeFolderDropData(data, draggedFolder, event);
-        if (sanitized) {
+        const hasLiveSlot = Boolean(
+          !targetCrossSection &&
+          activeDrag &&
+          !activeDrag.leftStrip &&
+          activeDrag.sawDragOver &&
+          activeDrag.activeSnapshot?.items?.length &&
+          activeDrag.lastTargetIndex >= 0,
+        );
+
+        if (targetCrossSection) {
+          if (data) {
+            data.dropElement = null;
+            data.dropBefore = undefined;
+            data.shouldDropIntoCollapsedTabGroup = false;
+            data.shouldCreateGroupOnDrop = false;
+            data.expandGroupOnDrop = false;
+          }
           this.clearDragOverVisuals?.();
-          if (!sanitized.crossSectionBlocked && sanitized.bounds?.height) {
-            this._placeDropIndicator?.({
-              left: sanitized.bounds.left + 2,
-              width: Math.max(0, sanitized.bounds.width - 4),
-              top: sanitized.before ? sanitized.bounds.top : sanitized.bounds.bottom,
-            });
+        } else if (hasLiveSlot) {
+          const slotPlacement = syncDropDataFromSlot(data, activeDrag.activeSnapshot, activeDrag.lastTargetIndex);
+          this.clearDragOverVisuals?.();
+          if (slotPlacement.dropElement && slotPlacement.indicatorPos) {
+            this._placeDropIndicator?.(slotPlacement.indicatorPos);
+          }
+        } else {
+          const sanitized = sanitizeFolderDropData(data, draggedFolder, event);
+          if (sanitized) {
+            this.clearDragOverVisuals?.();
+            if (!sanitized.crossSectionBlocked && sanitized.bounds?.height) {
+              this._placeDropIndicator?.({
+                left: sanitized.bounds.left + 2,
+                width: Math.max(0, sanitized.bounds.width - 4),
+                top: sanitized.before ? sanitized.bounds.top : sanitized.bounds.bottom,
+              });
+            }
           }
         }
       } catch {
         /* Older Zen versions retain their own native targeting. */
-      }
-
-      if (activeDrag) {
-        // Re-apply after nativeOver in case Zen touched sibling transforms.
-        lastHandledDragEvent = null;
-        updateFolderDragPreview(event);
       }
       return result;
     }
@@ -1513,10 +1673,33 @@ export const setupGroupDrag = (win = globalThis.window) => {
     let releaseVisualTop = null;
 
     if (draggingFolder && draggedFolder) {
-      // Compute placement BEFORE clearing sibling shifts so live shifted rects
-      // match the cursor gap where the user released the mouse (prevents drop flip!).
+      // Compute placement BEFORE clearing sibling shifts so live WYSIWYG gap / shifted
+      // rects match where the user released the mouse (prevents drop flip & Zen shift drift!).
       const data = dragged?._dragData;
-      if (data) {
+      const draggedPinned = isFolderPinned(draggedFolder);
+      const targetCrossSection = Boolean(event?.target && isCrossSectionNode(draggedPinned, event.target));
+      const hasLiveSlot = Boolean(
+        !targetCrossSection &&
+        activeDrag &&
+        !activeDrag.leftStrip &&
+        activeDrag.sawDragOver &&
+        activeDrag.activeSnapshot?.items?.length &&
+        activeDrag.lastTargetIndex >= 0,
+      );
+
+      if (targetCrossSection) {
+        if (data) {
+          data.dropElement = null;
+          data.dropBefore = undefined;
+          data.shouldDropIntoCollapsedTabGroup = false;
+          data.shouldCreateGroupOnDrop = false;
+          data.expandGroupOnDrop = false;
+        }
+      } else if (hasLiveSlot) {
+        const slotPlacement = syncDropDataFromSlot(data, activeDrag.activeSnapshot, activeDrag.lastTargetIndex);
+        intendedOuterFolder = slotPlacement.dropElement ? findOutermostFolder(slotPlacement.dropElement) : null;
+        intendedDropBefore = Boolean(slotPlacement.dropBefore);
+      } else if (data) {
         const sanitized = sanitizeFolderDropData(data, draggedFolder, event);
         if (sanitized && !sanitized.crossSectionBlocked) {
           intendedOuterFolder = sanitized.outerFolder;
@@ -1530,7 +1713,7 @@ export const setupGroupDrag = (win = globalThis.window) => {
         if (
           targetOuter &&
           targetOuter !== draggedFolder &&
-          isFolderPinned(targetOuter) === isFolderPinned(draggedFolder)
+          isFolderPinned(targetOuter) === draggedPinned
         ) {
           intendedOuterFolder = targetOuter;
           intendedDropBefore = getFolderReorderPlacement(targetOuter, event, false).before;
@@ -1641,6 +1824,7 @@ export const setupGroupDrag = (win = globalThis.window) => {
           applySiblingOffsets(activeDrag, activeDrag.activeSnapshot, zeros);
         }
         activeDrag.lastTargetIndex = activeDrag.activeSnapshot?.originIndex ?? -1;
+        activeDrag.leftStrip = true;
         const stillInsideWindow = Boolean(related && doc.documentElement?.contains?.(related));
         if (activeDrag.dragTarget) {
           setStyleProp(activeDrag.dragTarget, "opacity", stillInsideWindow ? "0.85" : "0", "important");

@@ -10,6 +10,7 @@ import {
   computeEdgeScrollVelocity,
   computeSiblingShifts,
   findOutermostFolder,
+  resolveDropPlacementFromSlot,
   resolveTargetIndex,
   setupGroupDrag,
   teardownGroupDrag,
@@ -704,7 +705,8 @@ test("folder drag: translates real folder element in place (exact Zia/Zen design
     win._zaoGroupDrag.invalidateDragCache();
     assert.equal(win._zaoGroupDrag.getActiveDrag().activeSnapshot.originIndex, 1);
 
-    // 3. Hover center of f3 header (clientY = 126 < 126 + 5 hysteresis): folders NEVER nest into folders, hysteresis keeps f3 steady
+    // 3. Hover center of f3 header (clientY = 126 < 126 + 5 hysteresis): folders NEVER nest into folders,
+    // hysteresis keeps f3 unshifted, AND dropBefore stays true (WYSIWYG consistency with gap BEFORE f3!)
     const evInto = makeDragOver(f3.labelEl, 126);
     doc.dispatchEvent(evInto);
     service.handle_dragover(evInto);
@@ -713,6 +715,7 @@ test("folder drag: translates real folder element in place (exact Zia/Zen design
     assert.equal(dragData.shouldDropIntoCollapsedTabGroup, false);
     assert.equal(dragData.shouldCreateGroupOnDrop, false);
     assert.equal(dragData.dropElement, f3.group);
+    assert.equal(dragData.dropBefore, true, "Inside hysteresis band where f3 has not shifted, dropBefore MUST stay true");
     assert.equal(tab2.style.getPropertyValue("transform"), "translate3d(0, -36px, 0)");
     assert.equal(f3.group.style.getPropertyValue("transform"), "");
 
@@ -1121,7 +1124,9 @@ test("folder-into-folder is 100% impossible across dragover, handle_dragover, ha
     // 0. folder-sync nestGroupUnder refuses nesting while folder drag is active!
     assert.equal(nestGroupUnder(dragged.group, collapsedTarget.group, { win, save: false, sync: false }), false);
 
-    // 1. Hovering same-section collapsed tab-group center -> rewritten to collapsedTarget.group, never drop-into
+    // 1. Hovering same-section collapsed tab-group center (clientY = 234, inside 5px hysteresis band):
+    // collapsedTarget has NOT shifted yet, so WYSIWYG keeps origin no-op (dropElement = null) & never drop-into;
+    // pushing past midpoint+hysteresis (clientY = 240) shifts collapsedTarget UP and targets the open gap before expandedTarget!
     const evCollapsed = {
       type: "dragover",
       target: collapsedTarget.labelEl,
@@ -1136,9 +1141,26 @@ test("folder-into-folder is 100% impossible across dragover, handle_dragover, ha
     assert.equal(collapsedTarget.header.classList.contains("zen-drop-target"), false);
     assert.equal(dragData.shouldDropIntoCollapsedTabGroup, false);
     assert.equal(dragData.shouldCreateGroupOnDrop, false);
-    assert.equal(dragData.dropElement, collapsedTarget.group);
+    assert.equal(dragData.dropElement, null, "Unshifted origin slot in hysteresis band stays no-op (WYSIWYG)");
     assert.equal(tabContainer.hasAttribute("movingtab-addToGroup"), false);
     assert.ok(highlightClears > 0);
+
+    const evPastCollapsed = {
+      type: "dragover",
+      target: collapsedTarget.labelEl,
+      clientY: 240,
+      dataTransfer: {
+        types: ["application/x-moz-tabbrowser-tab"],
+        mozGetDataAt: () => dragged.labelEl,
+      },
+    };
+    doc.dispatchEvent(evPastCollapsed);
+    service.handle_dragover(evPastCollapsed);
+    assert.equal(collapsedTarget.group.style.getPropertyValue("transform"), "translate3d(0, -36px, 0)");
+    assert.equal(dragData.shouldDropIntoCollapsedTabGroup, false);
+    assert.equal(dragData.shouldCreateGroupOnDrop, false);
+    assert.equal(dragData.dropElement, expandedTarget.group, "WYSIWYG targets gap right after collapsedTarget / before expandedTarget");
+    assert.equal(dragData.dropBefore, true);
 
     // 2. Hovering a TAB inside a same-section EXPANDED tab-group -> rewritten to outer expandedTarget.group with dropBefore=false & indicator at folder bottom (360)!
     const evChildTab = {
@@ -2167,6 +2189,231 @@ test("edge auto-scroll keeps translated real dragged folder aligned with cursor 
     );
 
     doc.dispatchEvent({ type: "dragend" });
+  } finally {
+    teardownGroupDrag(win);
+  }
+});
+
+// ─── 9. WYSIWYG drop-slot targeting against Zen shifted-rect corruption ──────
+
+test("resolveDropPlacementFromSlot maps visual gap slots cleanly to Zen dropElement/dropBefore/animDropElementIndex", () => {
+  const t0 = { id: "t0", elementIndex: 0 };
+  const f1 = { id: "f1", labelElement: { elementIndex: 1 } };
+  const t2 = { id: "t2", elementIndex: 2 };
+  const f3 = { id: "f3", labelElement: { elementIndex: 3 } };
+  const items = [
+    { el: t0, top: 0, bottom: 36, left: 8, width: 220, height: 36 },
+    { el: f1, top: 36, bottom: 72, left: 8, width: 220, height: 36 },
+    { el: t2, top: 72, bottom: 108, left: 8, width: 220, height: 36 },
+    { el: f3, top: 108, bottom: 144, left: 8, width: 220, height: 36 },
+  ];
+
+  // Origin slot -> clean no-op
+  assert.deepEqual(
+    resolveDropPlacementFromSlot({ items, originIndex: 1, targetIndex: 1 }),
+    { dropElement: null, dropBefore: undefined, animDropElementIndex: undefined, anchorItem: null },
+  );
+
+  // Slot 0 -> before t0
+  const s0 = resolveDropPlacementFromSlot({ items, originIndex: 1, targetIndex: 0 });
+  assert.equal(s0.dropElement, t0);
+  assert.equal(s0.dropBefore, true);
+  assert.equal(s0.animDropElementIndex, 0);
+
+  // Slot 2 -> before f3 (gap between shifted t2 and unshifted f3)
+  const s2 = resolveDropPlacementFromSlot({ items, originIndex: 1, targetIndex: 2 });
+  assert.equal(s2.dropElement, f3);
+  assert.equal(s2.dropBefore, true);
+  assert.equal(s2.animDropElementIndex, 3);
+
+  // Slot 3 -> after f3 (past last sibling)
+  const s3 = resolveDropPlacementFromSlot({ items, originIndex: 1, targetIndex: 3 });
+  assert.equal(s3.dropElement, f3);
+  assert.equal(s3.dropBefore, false);
+  assert.equal(s3.animDropElementIndex, 4);
+
+  // Foreign container (originIndex = -1)
+  const foreignEnd = resolveDropPlacementFromSlot({ items: [items[0], items[2]], originIndex: -1, targetIndex: 2 });
+  assert.equal(foreignEnd.dropElement, t2);
+  assert.equal(foreignEnd.dropBefore, false);
+  assert.equal(foreignEnd.animDropElementIndex, 3);
+});
+
+test("WYSIWYG drop targeting: overrides Zen shifted-rect corruption in vacated strip gap, over loose tabs, inside hysteresis band, at origin slot, and blocks #zen-essentials", () => {
+  const { doc, makeEl } = createDragDom();
+  const tabContainer = makeEl("div");
+  const essentials = makeEl("div");
+  essentials.id = "zen-essentials";
+  const essentialTab = makeTab(makeEl, { label: "Essential", top: 0, height: 36, pinned: true });
+  essentialTab.setAttribute("zen-essential", "true");
+  essentials.appendChild(essentialTab);
+
+  const ws = makeEl("zen-workspace");
+  const strip = makeEl("div");
+  strip.classList.add("zen-workspace-normal-tabs-section");
+
+  const tab0 = makeTab(makeEl, { label: "Tab 0", top: 0, height: 36 });
+  tab0.elementIndex = 0;
+  const f1 = makeFolder(makeEl, { id: "wy-f1", label: "Dragged Folder", top: 36, height: 36, collapsed: true });
+  f1.labelEl.elementIndex = 1;
+  const tab2 = makeTab(makeEl, { label: "Tab 2", top: 72, height: 36 });
+  tab2.elementIndex = 2;
+  const f3 = makeFolder(makeEl, { id: "wy-f3", label: "Sibling Folder", top: 108, height: 36, collapsed: true });
+  f3.labelEl.elementIndex = 3;
+  const lastTab = makeTab(makeEl, { label: "Last Tab", top: 144, height: 36 });
+  lastTab.elementIndex = 4;
+
+  strip.appendChild(tab0);
+  strip.appendChild(f1.group);
+  strip.appendChild(tab2);
+  strip.appendChild(f3.group);
+  strip.appendChild(lastTab);
+  ws.appendChild(strip);
+  tabContainer.appendChild(essentials);
+  tabContainer.appendChild(ws);
+  doc.body.appendChild(tabContainer);
+
+  const outsideEl = makeEl("div");
+  doc.body.appendChild(outsideEl);
+
+  let indicatorCalls = [];
+  let clearVisualsCalls = 0;
+  let nativeDropSaw = null;
+
+  const service = {
+    startTabDrag() {},
+    clearDragOverVisuals() {
+      clearVisualsCalls++;
+    },
+    _placeDropIndicator(pos) {
+      indicatorCalls.push(pos);
+    },
+    handle_dragover(event) {
+      // Simulate real Zen _animateTabMove getting confused by our shifted siblings:
+      // it corrupts dropElement to lastTab (or a bogus tab with shouldDropIntoCollapsedTabGroup=true)!
+      const d = event.dataTransfer.mozGetDataAt("application/x-moz-tabbrowser-tab", 0);
+      if (d?._dragData) {
+        d._dragData.dropElement = lastTab;
+        d._dragData.dropBefore = false;
+        d._dragData.animDropElementIndex = 5;
+        d._dragData.shouldDropIntoCollapsedTabGroup = true;
+        d._dragData.shouldCreateGroupOnDrop = true;
+      }
+    },
+    handle_drop(event) {
+      const d = event.dataTransfer.mozGetDataAt("application/x-moz-tabbrowser-tab", 0);
+      nativeDropSaw = d?._dragData ? { ...d._dragData } : null;
+    },
+  };
+  tabContainer.tabDragAndDrop = service;
+
+  class FakeMutationObserver {
+    observe() {}
+    disconnect() {}
+  }
+
+  const win = {
+    document: doc,
+    MutationObserver: FakeMutationObserver,
+    gBrowser: { tabContainer },
+    getComputedStyle: (el) => el._computed || { display: "flex", visibility: "visible", getPropertyValue: () => "" },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  setupGroupDrag(win);
+  try {
+    const dragData = {};
+    f1.labelEl._dragData = dragData;
+    service.startTabDrag({ clientY: 50 }, f1.labelEl, {});
+
+    const mkOver = (target, clientY) => ({
+      type: "dragover",
+      target,
+      clientY,
+      dataTransfer: { types: ["application/x-moz-tabbrowser-tab"], mozGetDataAt: () => f1.labelEl },
+    });
+
+    // 1. Drag over loose tab2 past midpoint+hysteresis (clientY = 96 -> slot 2: gap between tab2 & f3).
+    // Even though Zen nativeOver corrupted dropElement to lastTab, WYSIWYG sync sets before f3!
+    const evOverTab = mkOver(tab2, 96);
+    doc.dispatchEvent(evOverTab);
+    service.handle_dragover(evOverTab);
+    assert.equal(dragData.dropElement, f3.group, "Overrides Zen corrupted lastTab with exact slot anchor f3");
+    assert.equal(dragData.dropBefore, true);
+    assert.equal(dragData.animDropElementIndex, 3);
+    assert.equal(dragData.shouldDropIntoCollapsedTabGroup, false);
+    assert.equal(dragData.shouldCreateGroupOnDrop, false);
+    assert.equal(indicatorCalls.at(-1)?.top, 108, "Drop indicator aligns cleanly at top of unshifted f3 (gap boundary)");
+
+    // 2. Cursor sits inside the vacated strip gap (event.target === strip!) inside f3's hysteresis band (clientY = 128 < 131).
+    // f3 is STILL unshifted, so dropElement MUST stay f3 with dropBefore=true (never jumping to lastTab or flipping to false!).
+    const evInGap = mkOver(strip, 128);
+    doc.dispatchEvent(evInGap);
+    service.handle_dragover(evInGap);
+    assert.equal(f3.group.style.getPropertyValue("transform"), "", "f3 stays unshifted in hysteresis band");
+    assert.equal(dragData.dropElement, f3.group);
+    assert.equal(dragData.dropBefore, true, "Hysteresis band & dropBefore stay 100% consistent");
+
+    // 3. Hover #zen-essentials -> blocked completely (dropElement = null, shifts relax, no indicator!)
+    const indCountBeforeEss = indicatorCalls.length;
+    const clearBeforeEss = clearVisualsCalls;
+    const evEss = mkOver(essentialTab, 12);
+    doc.dispatchEvent(evEss);
+    service.handle_dragover(evEss);
+    assert.equal(dragData.dropElement, null, "#zen-essentials hover blocks dropElement");
+    assert.equal(dragData.dropBefore, undefined);
+    assert.equal(tab2.style.getPropertyValue("transform"), "", "Cross-section hover relaxes sibling shifts");
+    assert.ok(clearVisualsCalls > clearBeforeEss);
+    assert.equal(indicatorCalls.length, indCountBeforeEss, "No drop indicator drawn over #zen-essentials");
+
+    // 4. Return to strip and drag back to origin slot (clientY = 50 -> targetIndex = 1 === originIndex) -> clean no-op!
+    const indCountBeforeOrigin = indicatorCalls.length;
+    const evOrigin = mkOver(strip, 50);
+    doc.dispatchEvent(evOrigin);
+    service.handle_dragover(evOrigin);
+    assert.equal(dragData.dropElement, null, "Origin slot sets dropElement = null (no-op) overriding Zen lastTab");
+    assert.equal(dragData.dropBefore, undefined);
+    assert.equal(indicatorCalls.length, indCountBeforeOrigin, "No drop indicator at origin slot");
+
+    // 5. Drag back into slot 2 (between shifted tab2 and unshifted f3), then corrupt dropElement right before drop
+    // (simulating stale Zen _dragData in vacated strip gap!) -> handle_drop lands WYSIWYG before f3!
+    const evGapAgain = mkOver(strip, 98);
+    doc.dispatchEvent(evGapAgain);
+    service.handle_dragover(evGapAgain);
+    dragData.dropElement = lastTab;
+    dragData.dropBefore = false;
+    dragData.shouldDropIntoCollapsedTabGroup = true;
+
+    service.handle_drop({
+      target: strip,
+      clientY: 98,
+      dataTransfer: { types: ["application/x-moz-tabbrowser-tab"], mozGetDataAt: () => f1.labelEl },
+    });
+    assert.equal(nativeDropSaw.dropElement, f3.group, "handle_drop lands in exact WYSIWYG slot despite stale Zen dropElement");
+    assert.equal(nativeDropSaw.dropBefore, true);
+    assert.equal(nativeDropSaw.animDropElementIndex, 3);
+    assert.equal(nativeDropSaw.shouldDropIntoCollapsedTabGroup, false);
+
+    // 6. Drag, move to slot 2, then dragleave outside tabContainer -> leftStrip prevents stale slot on drop,
+    // and standalone sanitizeFolderDropData fallback still sanitizes if activeDrag is absent!
+    const dragData2 = {};
+    f1.labelEl._dragData = dragData2;
+    service.startTabDrag({ clientY: 50 }, f1.labelEl, {});
+    const evMove = mkOver(tab2, 98);
+    doc.dispatchEvent(evMove);
+    service.handle_dragover(evMove);
+    doc.dispatchEvent({ type: "dragleave", target: tab2, relatedTarget: outsideEl });
+    assert.equal(win._zaoGroupDrag.getActiveDrag().leftStrip, true);
+    dragData2.dropElement = f3.labelEl;
+    dragData2.dropBefore = true;
+    service.handle_drop({
+      target: outsideEl,
+      clientY: 20,
+      dataTransfer: { types: ["application/x-moz-tabbrowser-tab"], mozGetDataAt: () => f1.labelEl },
+    });
+    assert.equal(nativeDropSaw.dropElement, f3.group, "After dragleave outside strip, falls back cleanly to sanitizeFolderDropData");
+    assert.equal(nativeDropSaw.shouldDropIntoCollapsedTabGroup, false);
   } finally {
     teardownGroupDrag(win);
   }
