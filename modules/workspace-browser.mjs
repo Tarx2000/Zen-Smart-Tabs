@@ -1,3 +1,4 @@
+import { isUnsetLabel } from "./config.mjs";
 import { getTabTitle, getTabUrl, getHostname } from "./tabs.mjs";
 import { matchesDomain } from "./pass1.mjs";
 import { GROUP_SELECTOR, isSidebarCopy } from "./sidebar-elements.mjs";
@@ -24,6 +25,81 @@ const tabInfo = (tab) => {
 };
 const membersOf = (node) => node.matches("tab") ? [node] : [...node.querySelectorAll("tab")];
 
+// Visual attributes & inline CSS custom properties preserved across cross-Space
+// moves (Gecko re-runs connectedCallback when reparenting custom elements).
+const PRESERVED_GROUP_ATTRS = Object.freeze([
+  "color",
+  "data-zao-folder-emoji",
+  "data-zao-color-strength",
+  "data-zao-zia-strength",
+  "atg-folder-look",
+]);
+const PRESERVED_GROUP_STYLE_VARS = Object.freeze([
+  "--tab-group-color",
+  "--tab-group-color-invert",
+  "--tab-group-color-pale",
+  "--zao-group-color-strength",
+  "--zao-group-hover-strength",
+]);
+
+const captureGroupVisualState = (group) => {
+  const attrs = [];
+  for (const attr of PRESERVED_GROUP_ATTRS) {
+    if (group?.hasAttribute?.(attr)) {
+      attrs.push([attr, group.getAttribute(attr)]);
+    }
+  }
+  const styleVars = [];
+  if (typeof group?.style?.getPropertyValue === "function") {
+    for (const prop of PRESERVED_GROUP_STYLE_VARS) {
+      const val = group.style.getPropertyValue(prop);
+      if (val) {
+        const priority = typeof group.style.getPropertyPriority === "function"
+          ? group.style.getPropertyPriority(prop)
+          : "";
+        styleVars.push([prop, val, priority]);
+      }
+    }
+  }
+  return {
+    node: group,
+    collapsed: Boolean(group?.collapsed),
+    attrs,
+    styleVars,
+  };
+};
+
+const restoreGroupVisualStates = (states) => {
+  for (const state of states) {
+    const group = state?.node;
+    if (!group?.isConnected) continue;
+    try {
+      if (Boolean(group.collapsed) !== state.collapsed) {
+        group.collapsed = state.collapsed;
+      }
+    } catch {}
+    for (const [attr, value] of state.attrs || []) {
+      try {
+        if (group.getAttribute?.(attr) !== value) {
+          group.setAttribute?.(attr, value);
+        }
+      } catch {}
+    }
+    if (typeof group.style?.setProperty === "function") {
+      for (const [prop, val, priority] of state.styleVars || []) {
+        try {
+          if (
+            group.style.getPropertyValue?.(prop) !== val ||
+            (priority && group.style.getPropertyPriority?.(prop) !== priority)
+          ) {
+            group.style.setProperty(prop, val, priority || "");
+          }
+        } catch {}
+      }
+    }
+  }
+};
+
 export const isWorkspaceContainerCompatible = (unit, space, { respectContainers = true } = {}) => {
   if (!respectContainers || !unit || !space) return true;
   // Staying in the unit's current Space is always valid.
@@ -46,15 +122,15 @@ const isRealSectionItem = (node) =>
   !node.hasAttribute?.("zen-glance-tab") &&
   !isSidebarCopy(node);
 
-const collectSplitWrappers = (node) => {
-  const wrappers = [];
-  if (node.matches?.("tab-split-view-wrapper")) wrappers.push(node);
+const collectNestedGroups = (node) => {
+  const groups = [];
+  if (node.matches?.(GROUP_SELECTOR)) groups.push(node);
   if (typeof node.querySelectorAll === "function") {
-    for (const nested of node.querySelectorAll("tab-split-view-wrapper")) {
-      wrappers.push(nested);
+    for (const nested of node.querySelectorAll(GROUP_SELECTOR)) {
+      if (!isSidebarCopy(nested)) groups.push(nested);
     }
   }
-  return wrappers;
+  return groups;
 };
 
 const getSplitViewWorkspaceSync = (win) => {
@@ -76,9 +152,16 @@ const getSplitViewWorkspaceSync = (win) => {
 
 export const snapshotWorkspaceUnits = (win, skipPatterns = []) => {
   const manager = win.gZenWorkspaces;
-  // gBrowser.tabs is scoped to the active Space in Zen. allStoredTabs covers
-  // this window's inactive Spaces as well; never silently skip their members.
-  const liveTabs = new Set([...(manager.allStoredTabs || win.gBrowser.tabs)].filter((tab) => !isSidebarCopy(tab)));
+  // Combine allStoredTabs (all Spaces in this window) with live gBrowser.tabs &
+  // selectedTab so a stale _allStoredTabs cache can never silently drop the
+  // currently open loose tab or freshly created tabs.
+  const liveTabs = new Set(
+    [
+      ...(manager.allStoredTabs || []),
+      ...(win.gBrowser?.tabs || []),
+      ...(win.gBrowser?.selectedTab?.isConnected ? [win.gBrowser.selectedTab] : []),
+    ].filter((tab) => tab && !tab.closing && !isSidebarCopy(tab)),
+  );
   const units = [];
   const skipped = [];
   const workspaces = (manager.getWorkspaces?.() || []).flatMap((space) => {
@@ -92,7 +175,9 @@ export const snapshotWorkspaceUnits = (win, skipPatterns = []) => {
     const containers = [space._element.pinnedTabsContainer, space._element.tabsContainer].filter(Boolean);
     const candidates = [];
     for (const container of containers) {
-      // Walk direct children: a nested tree is owned by its topmost group.
+      // Walk direct children ONLY: every top-level folder/group is one atomic package
+      // (never split individual tabs out of a folder), while ungrouped loose tabs are
+      // evaluated individually.
       for (const node of container.children) {
         if (node.matches(`tab, ${GROUP_SELECTOR}`) && !isSidebarCopy(node)) candidates.push(node);
       }
@@ -100,35 +185,43 @@ export const snapshotWorkspaceUnits = (win, skipPatterns = []) => {
     for (const node of candidates) {
       if (node.matches("tab") && placeholder(node)) continue;
       const members = membersOf(node);
-      // Expand liveTabs for both top-level and nested tab-split-view-wrapper nodes
-      // inside groups/folders (older Zen allStoredTabs may omit split wrappers).
-      for (const wrapper of collectSplitWrappers(node)) {
-        for (const tab of wrapper.tabs || []) {
-          if (members.includes(tab) && !isSidebarCopy(tab)) liveTabs.add(tab);
+      const groups = collectNestedGroups(node);
+      // Expand liveTabs for nested folders/tab-groups and split-view wrappers because
+      // Zen's allStoredTabs only reads top-level group.tabs and may omit nested children.
+      for (const group of groups) {
+        for (const tab of group.tabs || []) {
+          if (members.includes(tab) && tab.isConnected && !tab.closing && !isSidebarCopy(tab)) {
+            liveTabs.add(tab);
+          }
         }
       }
       // Filter placeholder tabs BEFORE liveTabs and zen-workspace-id checks.
       const realMembers = members.filter((tab) => !placeholder(tab));
-      if (realMembers.some((tab) => !liveTabs.has(tab) || isEssential(tab))) continue;
+      if (realMembers.some((tab) => tab.closing || !liveTabs.has(tab) || isEssential(tab))) continue;
       if (realMembers.some((tab) => tab.getAttribute("zen-workspace-id") !== space.id)) continue;
 
       const tabs = realMembers.map(tabInfo);
-      const groups = node.matches(GROUP_SELECTOR) ? [node, ...node.querySelectorAll(GROUP_SELECTOR)] : [];
       const kind = node.isZenFolder ? "folder" :
         node.hasAttribute("split-view-group") || node.matches("tab-split-view-wrapper") ? "split-view" :
           node.matches("tab") ? "tab" : "group";
+      const rawLabel = node.getAttribute("label");
+      const cleanLabel = rawLabel && !isUnsetLabel(rawLabel.trim()) ? rawLabel.trim() : "";
       const inPinnedContainer = Boolean(space._element.pinnedTabsContainer?.contains?.(node));
       const inRegularContainer = Boolean(space._element.tabsContainer?.contains?.(node));
       const userContextIds = [...new Set(tabs.map((tab) => tab.userContextId))];
       const unit = {
         id: `unit_${units.length + skipped.length}`,
         kind,
-        name: node.getAttribute("label") || (kind === "tab" ? tabs[0]?.title : "") || "Unbenannt",
+        name: cleanLabel || (kind === "tab" ? tabs[0]?.title : "") || "Unbenannt",
+        unnamed: kind !== "tab" && !cleanLabel,
         workspaceId: space.id,
         originContainerTabId: space.containerTabId,
         userContextIds,
         tabs,
-        groupNames: groups.slice(1).map((group) => group.getAttribute("label") || ""),
+        groupNames: groups.slice(1).map((group) => {
+          const subLabel = group.getAttribute("label");
+          return subLabel && !isUnsetLabel(subLabel.trim()) ? subLabel.trim() : "";
+        }),
         pinned: inPinnedContainer || (!inRegularContainer && Boolean(node.pinned)),
         _node: node,
         _parent: node.parentElement,
@@ -169,6 +262,8 @@ export const workspaceUnitIsUnchanged = (unit) => {
   if (members.length !== unit._tabs.length || members.some((tab, index) =>
     tab !== unit._tabs[index] || tab.parentElement !== unit._memberParents[index] ||
     tab.closing || excluded(tab) || tab.getAttribute("zen-workspace-id") !== unit.workspaceId)) return false;
+  const currentGroups = collectNestedGroups(node);
+  if (currentGroups.length !== unit._groups.length) return false;
   if (unit._groups.some(({ node: group, parent, name }) => !group.isConnected ||
     group.parentElement !== parent || group.getAttribute("label") !== name)) return false;
   if (unit.tabs.some((tab) => getTabUrl(tab._tab) !== tab.url)) return false;
@@ -195,16 +290,6 @@ const appendInSection = (container, node) => {
   }
 };
 
-const restoreCollapsedStates = (states) => {
-  for (const [group, wasCollapsed] of states) {
-    try {
-      if (group?.isConnected && Boolean(group.collapsed) !== wasCollapsed) {
-        group.collapsed = wasCollapsed;
-      }
-    } catch {}
-  }
-};
-
 export const workspaceUnitIsAtTarget = (win, unit, targetId) => {
   const space = win.gZenWorkspaces.workspaceElement(targetId);
   const container = unit.pinned ? space?.pinnedTabsContainer : space?.tabsContainer;
@@ -227,13 +312,17 @@ export const moveWorkspaceUnit = (win, unit, targetId) => {
     throw new Error(t("error.transferUnsupported", null, win));
   }
 
-  const splitSync = unit.kind === "split-view" ? getSplitViewWorkspaceSync(win).sync : null;
+  const nestedSplitNodes = unit._groups
+    .map(({ node: group }) => group)
+    .filter((group) => group.hasAttribute?.("split-view-group") || group.matches?.("tab-split-view-wrapper"));
+  const splitSync = nestedSplitNodes.length > 0 ? getSplitViewWorkspaceSync(win).sync : null;
 
   const node = unit._node;
   const previousNext = node.nextSibling;
-  const collapsedSnapshot = unit._groups.map(({ node: group }) => [group, Boolean(group.collapsed)]);
-  const oldIds = [node, ...unit._groups.map(({ node: group }) => group), ...unit._tabs]
-    .map((element) => [element, element.getAttribute("zen-workspace-id")]);
+  const visualSnapshot = unit._groups.map(({ node: group }) => captureGroupVisualState(group));
+  const allDescendantTabs = membersOf(node);
+  const oldIdSet = new Set([node, ...unit._groups.map(({ node: group }) => group), ...allDescendantTabs]);
+  const oldIds = [...oldIdSet].map((element) => [element, element.getAttribute("zen-workspace-id")]);
 
   let nativeFolderMoved = false;
   let nativeTabMoved = false;
@@ -248,9 +337,11 @@ export const moveWorkspaceUnit = (win, unit, targetId) => {
       nativeFolderMoved = true;
     }
     for (const { node: group } of unit._groups) group.setAttribute("zen-workspace-id", targetId);
-    for (const tab of unit._tabs) tab.setAttribute("zen-workspace-id", targetId);
+    for (const tab of allDescendantTabs) tab.setAttribute("zen-workspace-id", targetId);
     if (splitSync) {
-      try { splitSync(node, targetId, unit._tabs); } catch {}
+      for (const splitNode of nestedSplitNodes) {
+        try { splitSync(splitNode, targetId, membersOf(splitNode).filter((tab) => !placeholder(tab))); } catch {}
+      }
     }
     appendInSection(container, node);
   };
@@ -271,7 +362,7 @@ export const moveWorkspaceUnit = (win, unit, targetId) => {
       browser.tabContainer._invalidateCachedTabs?.();
       node.dispatchEvent(new win.CustomEvent("TabGroupMoved", { bubbles: true }));
     }
-    restoreCollapsedStates(collapsedSnapshot);
+    restoreGroupVisualStates(visualSnapshot);
     if (!workspaceUnitIsAtTarget(win, unit, targetId)) {
       throw new Error(t("error.transferIncomplete", null, win));
     }
@@ -293,7 +384,9 @@ export const moveWorkspaceUnit = (win, unit, targetId) => {
           } catch {}
         }
         if (splitSync) {
-          try { splitSync(node, unit.workspaceId, unit._tabs); } catch {}
+          for (const splitNode of nestedSplitNodes) {
+            try { splitSync(splitNode, unit.workspaceId, membersOf(splitNode).filter((tab) => !placeholder(tab))); } catch {}
+          }
         }
         const needsDomRestore =
           Boolean(unit._parent?.isConnected) &&
@@ -310,7 +403,7 @@ export const moveWorkspaceUnit = (win, unit, targetId) => {
             restoreDom();
           }
         }
-        restoreCollapsedStates(collapsedSnapshot);
+        restoreGroupVisualStates(visualSnapshot);
         browser.tabContainer?._invalidateCachedTabs?.();
       } catch {}
       throw error;
@@ -329,7 +422,7 @@ export const moveWorkspaceUnit = (win, unit, targetId) => {
 };
 
 /**
- * Capture pre-mutation positions, workspace IDs, and collapse states for 1-click Undo.
+ * Capture pre-mutation positions, workspace IDs, visual metadata, and collapse states for 1-click Undo.
  */
 export const captureUndoSnapshot = (win, plannedMoves = []) => ({
   createdAt: Date.now(),
@@ -344,10 +437,7 @@ export const captureUndoSnapshot = (win, plannedMoves = []) => ({
     parent: unit._parent,
     previousNext: unit._node?.nextSibling || null,
     tabs: [...(unit._tabs || [])],
-    groups: (unit._groups || []).map(({ node: group }) => ({
-      node: group,
-      collapsed: Boolean(group?.collapsed),
-    })),
+    groups: (unit._groups || []).map(({ node: group }) => captureGroupVisualState(group)),
   })),
 });
 
@@ -382,19 +472,32 @@ export const restoreUndoSnapshot = (win, snapshot) => {
       continue;
     }
 
-    const collapsedSnapshot = entry.groups.map(({ node: group, collapsed }) => [group, collapsed]);
+    const visualSnapshot = (entry.groups || []).map((groupEntry) => ({
+      node: groupEntry.node,
+      collapsed: Boolean(groupEntry.collapsed),
+      attrs: groupEntry.attrs || [],
+      styleVars: groupEntry.styleVars || [],
+    }));
+    const allTabsToRetag = node.matches?.("tab") ? [node] : [...new Set([...(entry.tabs || []), ...membersOf(node)])];
+
+    const nestedSplitNodes = (entry.groups || [])
+      .map(({ node: group }) => group)
+      .filter((group) => group?.isConnected && (group.hasAttribute?.("split-view-group") || group.matches?.("tab-split-view-wrapper")));
+
     const placeBack = () => {
       if (entry.kind === "folder" && typeof win.gZenFolders?.changeFolderToSpace === "function") {
         win.gZenFolders.changeFolderToSpace(node, entry.fromWorkspaceId, { hasDndSwitch: true });
       }
-      for (const { node: group } of entry.groups) {
+      for (const { node: group } of entry.groups || []) {
         if (group?.isConnected) group.setAttribute("zen-workspace-id", entry.fromWorkspaceId);
       }
-      for (const tab of entry.tabs) {
+      for (const tab of allTabsToRetag) {
         if (tab?.isConnected) tab.setAttribute("zen-workspace-id", entry.fromWorkspaceId);
       }
-      if (entry.kind === "split-view" && splitSupport.sync) {
-        try { splitSupport.sync(node, entry.fromWorkspaceId, entry.tabs); } catch {}
+      if (nestedSplitNodes.length > 0 && splitSupport.sync) {
+        for (const splitNode of nestedSplitNodes) {
+          try { splitSupport.sync(splitNode, entry.fromWorkspaceId, membersOf(splitNode).filter((tab) => !placeholder(tab))); } catch {}
+        }
       }
       if (entry.previousNext?.parentNode === originContainer && entry.previousNext !== node) {
         originContainer.insertBefore(node, entry.previousNext);
@@ -418,7 +521,7 @@ export const restoreUndoSnapshot = (win, snapshot) => {
         browser.tabContainer?._invalidateCachedTabs?.();
         node.dispatchEvent?.(new win.CustomEvent("TabGroupMoved", { bubbles: true }));
       }
-      restoreCollapsedStates(collapsedSnapshot);
+      restoreGroupVisualStates(visualSnapshot);
       touchedWorkspaces.add(entry.fromWorkspaceId);
       touchedWorkspaces.add(entry.toWorkspaceId);
       for (const tab of entry.tabs) {

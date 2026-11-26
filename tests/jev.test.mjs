@@ -12,6 +12,7 @@ import {
   classifyExistingGroupsWithJev,
   estimateJevTokens,
   evaluateJevBatchResponse,
+  isJevTokenLimitError,
   packJevBatches,
   readJevSettings,
 } from "../modules/jev.mjs";
@@ -293,4 +294,17 @@ test("classifyWorkspaceUnitsWithJev automatically bisects on HTTP 400 max tokens
   assert.deepEqual(sizes, [4, 2, 2]);
   assert.equal(result.errors.length, 0);
   assert.deepEqual(result.decisions.map((d) => d.unit.id), ["u_0", "u_1", "u_2", "u_3"]);
+});
+
+test("isJevTokenLimitError recognizes HTTP 413 regardless of body and HTTP 422 token/context errors; buildJevHttpRequest trims token whitespace", () => {
+  assert.equal(isJevTokenLimitError(413, ""), true);
+  assert.equal(isJevTokenLimitError(422, "input context window exceeded"), true);
+  assert.equal(isJevTokenLimitError(400, "invalid api key"), false);
+  assert.equal(isJevTokenLimitError(503, "max tokens"), false);
+
+  const req = buildJevHttpRequest(
+    { jevProvider: "typesafe", apiKey: "  ts-trimmed-key \n", model: "jev-1.13.0" },
+    { model: "jev-1.13.0", state: {}, questions: {} },
+  );
+  assert.equal(req.init.headers.authorization, "Bearer ts-trimmed-key");
 });

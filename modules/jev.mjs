@@ -28,8 +28,9 @@ export const JEV_NONE_CHOICE = "__none__";
 export const estimateJevTokens = (payload) => Math.ceil(JSON.stringify(payload).length / 3);
 
 export const isJevTokenLimitError = (status, bodyText) =>
-  (status === 400 || status === 413) &&
-  /max.?tokens|token.?limit|context.?length|too.?(?:long|large|many.?tokens)|exceed/i.test(String(bodyText || ""));
+  status === 413 ||
+  ((status === 400 || status === 422) &&
+    /max.?tokens|token.?limit|context.?(?:length|window|limit)|input.?too.?long|too.?(?:long|large|many.?tokens)|exceed/i.test(String(bodyText || "")));
 
 export const isJevTransientStatus = (status) =>
   status === 429 || (Number.isFinite(status) && status >= 500 && status <= 599);
@@ -444,13 +445,14 @@ export const packJevBatches = ({
 export const buildJevHttpRequest = (jevSettings, payload) => {
   const isOpenRouter = normalizeJevProvider(jevSettings.jevProvider) === "openrouter";
   const endpoint = jevSettings.endpoint || resolveJevEndpoint(jevSettings.jevProvider);
+  const token = String(jevSettings.apiKey || "").trim();
   return {
     url: endpoint,
     init: {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        [BEARER_HEADER_KEY]: `Bearer ${jevSettings.apiKey}`,
+        [BEARER_HEADER_KEY]: `Bearer ${token}`,
         ...(isOpenRouter ? { "X-OpenRouter-Title": "Zen Tab Sorting" } : {}),
       },
       body: JSON.stringify(payload),
