@@ -3,6 +3,7 @@ import {
   animateSortElement,
   computeFlightDuration,
   createPresentationScope,
+  prefersReducedMotion,
   SETTLE_EASE,
   SPRING_EASE,
 } from "./sort-motion.mjs";
@@ -87,12 +88,11 @@ const libraryRows = (win, section, captureAppearance = false) => {
 // A layer of ordinary HTML, never cloned tab/group/browser elements. It doesn't
 // hide originals or Library copies. Refreshing native strips cannot retain a
 // hidden state, cancel its movement or transfer an event listener to live data.
-const createLayer = (win) => {
+const createDetachedLayer = (win) => {
   const layer = win.document.createElementNS(HTML, "div");
   layer.className = "zao-library-animation-layer";
   layer.setAttribute("data-zao-animation", "true");
   layer.setAttribute("aria-hidden", "true");
-  win.document.documentElement.appendChild(layer);
   return layer;
 };
 
@@ -153,11 +153,19 @@ const createPresentation = (win, layer, row) => {
   return ghost;
 };
 
-export const animateLibraryChanges = async (win, section, mutate, reducedMotion, entries, { signal } = {}) => {
+export const animateLibraryChanges = async (
+  win,
+  section,
+  mutate,
+  reducedMotion = prefersReducedMotion(win),
+  entries,
+  { signal } = {},
+) => {
+  const isReduced = Boolean(reducedMotion || prefersReducedMotion(win));
   const diagnostics = {
     startedAt: Date.now(),
     surface: "library",
-    reducedMotion,
+    reducedMotion: isReduced,
     flyCount: 0,
     flipCount: 0,
     backgroundCount: 0,
@@ -171,7 +179,9 @@ export const animateLibraryChanges = async (win, section, mutate, reducedMotion,
 
   let before = new Map();
   try {
-    if (!reducedMotion) before = new Map(libraryRows(win, section, true).map((row) => [row.real, row]));
+    if (!isReduced && !signal?.aborted) {
+      before = new Map(libraryRows(win, section, true).map((row) => [row.real, row]));
+    }
   } catch {
     diagnostics.presentationFailed = true;
   }
@@ -199,7 +209,10 @@ export const animateLibraryChanges = async (win, section, mutate, reducedMotion,
       refreshStripsOnce();
     }
 
-    if (reducedMotion || win.closed || signal?.aborted || diagnostics.presentationFailed) return result;
+    if (isReduced || win.closed || signal?.aborted || diagnostics.presentationFailed) {
+      diagnostics.cancelled = Boolean(signal?.aborted);
+      return result;
+    }
 
     try {
       if (activeLibrarySection(win) !== section) return result;
@@ -256,34 +269,64 @@ export const animateLibraryChanges = async (win, section, mutate, reducedMotion,
         }, { duration, easing: SETTLE_EASE, fill: "both" }, scope.interrupted, signal));
       }
 
-      for (const row of incoming) {
+      const incomingStagger = incoming.length > 1
+        ? Math.min(12, 96 / (incoming.length - 1))
+        : 0;
+      for (const [idx, row] of incoming.entries()) {
         diagnostics.entranceCount++;
+        const delay = Math.round(idx * incomingStagger);
         tasks.push(animateSortElement(win, row.node, {
           transform: ["translate3d(0, 4px, 0)", "translate3d(0, 0, 0)"],
           opacity: [0.65, 1],
-        }, { duration: 190, easing: SETTLE_EASE }, scope.interrupted, signal));
+        }, { duration: 190, delay, easing: SETTLE_EASE, fill: "both" }, scope.interrupted, signal));
       }
 
-      if (flights.length) layer = createLayer(win);
-      for (const [index, flight] of flights.entries()) {
-        const ghost = createPresentation(win, layer, flight.origin);
-        const dx = flight.target.rect.left - flight.origin.rect.left;
-        const dy = flight.target.rect.top - flight.origin.rect.top;
-        const scale = Math.max(0.75, Math.min(1.25, flight.target.rect.width / flight.origin.rect.width));
-        const duration = computeFlightDuration(Math.hypot(dx, dy), { min: 220, max: 400 });
-        const delay = Math.min(index, 10) * 16;
-        diagnostics.flyCount++;
-        tasks.push(animateSortElement(win, ghost, {
-          transform: ["translate3d(0, 0, 0) scale(1)", `translate3d(${dx}px, ${dy}px, 0) scale(${scale}, 1)`],
-          opacity: [0.96, 0.96, 0],
-          offset: [0, 0.72, 1],
-        }, { duration, delay, easing: SPRING_EASE, fill: "both" }, scope.interrupted, signal)
-          .finally(() => ghost.remove()));
-        tasks.push(animateSortElement(win, flight.target.node, {
-          opacity: [0, 0, 1],
-          transform: ["scale(0.97)", "scale(0.97)", "scale(1)"],
-          offset: [0, 0.72, 1],
-        }, { duration, delay, easing: SETTLE_EASE, fill: "both" }, scope.interrupted, signal));
+      if (flights.length) {
+        // Batch all flight ghosts inside the detached layer, then append ONCE.
+        layer = createDetachedLayer(win);
+        const flightEntries = flights.map((flight) => ({
+          flight,
+          ghost: createPresentation(win, layer, flight.origin),
+        }));
+        win.document.documentElement.appendChild(layer);
+
+        const flightStagger = flights.length > 1
+          ? Math.min(18, 180 / (flights.length - 1))
+          : 0;
+
+        for (const [index, { flight, ghost }] of flightEntries.entries()) {
+          const dx = flight.target.rect.left - flight.origin.rect.left;
+          const dy = flight.target.rect.top - flight.origin.rect.top;
+          const scale = flight.origin.rect.width > 0
+            ? Math.max(0.75, Math.min(1.25, flight.target.rect.width / flight.origin.rect.width))
+            : 1;
+          const duration = computeFlightDuration(Math.hypot(dx, dy), { min: 220, max: 400 });
+          const delay = Math.round(index * flightStagger);
+          diagnostics.flyCount++;
+
+          // Spring flight to 72% arrival, then zero-overshoot SETTLE_EASE crossfade.
+          tasks.push(animateSortElement(win, ghost, [
+            { transform: "translate3d(0, 0, 0) scale(1)", opacity: 0.96, offset: 0, easing: SPRING_EASE },
+            {
+              transform: `translate3d(${dx}px, ${dy}px, 0) scale(${scale}, 1)`,
+              opacity: 0.96,
+              offset: 0.72,
+              easing: SETTLE_EASE,
+            },
+            {
+              transform: `translate3d(${dx}px, ${dy}px, 0) scale(${scale}, 1)`,
+              opacity: 0,
+              offset: 1,
+            },
+          ], { duration, delay, fill: "both" }, scope.interrupted, signal)
+            .finally(() => ghost.remove()));
+
+          tasks.push(animateSortElement(win, flight.target.node, [
+            { opacity: 0, transform: "scale(0.97)", offset: 0 },
+            { opacity: 0, transform: "scale(0.97)", offset: 0.72, easing: SETTLE_EASE },
+            { opacity: 1, transform: "scale(1)", offset: 1 },
+          ], { duration, delay, easing: SETTLE_EASE, fill: "both" }, scope.interrupted, signal));
+        }
       }
 
       await Promise.allSettled(tasks);

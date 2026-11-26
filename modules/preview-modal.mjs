@@ -2,14 +2,25 @@
 //
 // Interactive modal that lets the user review the AI's proposed groupings
 // before they're applied. Supports:
+//   - Smooth Zen-native enter & exit WAAPI animations (with ::backdrop fade & reduced-motion guard)
 //   - In-place keep/skip toggles (preserving keyboard focus & scroll position)
 //   - Inline group rename (double-click or edit button)
-//   - Per-tab exclude (×) back to Skipped
+//   - Per-tab exclude (×) back to Skipped (with keyboard focus restoration)
 //   - Compact segmented Re-assign bar (Planned / Existing / New) with per-button spinner
 //   - Optional header model badge, quick model switcher, and Re-run action
-//   - Dynamic Apply (N groups · M tabs) label and AbortSignal auto-close
+//   - Dynamic Apply (N groups · M tabs) label, Ctrl/Cmd+Enter quick-apply, and AbortSignal auto-close
 
 import { LOG, h } from "./config.mjs";
+import {
+  animateOverlay,
+  cancelOverlayAnimation,
+  EASE_IN_EXIT,
+  EASE_OUT_EXPO,
+  prefersReducedMotion,
+} from "./sort-motion.mjs";
+
+const DIALOG_EXIT_MS = 160;
+const REFRESH_ENTER_MS = 160;
 
 const newKey = (name) => `new:${name.toLowerCase()}`;
 const existingKey = (name) => `existing:${name.toLowerCase()}`;
@@ -41,6 +52,7 @@ const normalizeModelOption = (entry) => {
 };
 
 let modalSeq = 0;
+let activeModalDismiss = null;
 
 /**
  * Show the AI plan as an interactive modal.
@@ -68,7 +80,16 @@ export const showPreviewModal = ({
 }) => {
   if (signal?.aborted) return Promise.resolve(null);
 
+  // Immediately finalize any lingering open/closing preview modal so dialogs never stack.
+  if (typeof activeModalDismiss === "function") {
+    try { activeModalDismiss(); } catch {}
+  }
+
   return new Promise((resolve) => {
+    const doc = globalThis.document;
+    const win = doc?.defaultView || globalThis.window;
+    const previouslyFocused = doc?.activeElement || null;
+
     let currentPlan = clonePlan(plan);
     const kept = new Set();
 
@@ -232,8 +253,30 @@ export const showPreviewModal = ({
         : `Cluster ${pendingForReassign} unkept tab(s) into fresh new categories`;
     }
 
-    // ─── Full Rendering (preserves scrollTop) ──────────────────────────────
-    function render() {
+    function restoreFocusTarget(focusHint) {
+      if (!focusHint || done) return;
+      if (focusHint.type === "exclude") {
+        const blocks = [...body.querySelectorAll(".zao-preview-group")];
+        const matchingBlock = blocks.find((b) => b.dataset?.zaoGroupKey === focusHint.groupKey);
+        if (matchingBlock) {
+          const excludes = matchingBlock.querySelectorAll(".zao-preview-tab-exclude");
+          if (excludes.length > 0) {
+            excludes[Math.min(focusHint.tabIdx, excludes.length - 1)]?.focus?.();
+            return;
+          }
+          matchingBlock.focus?.();
+          return;
+        }
+        if (blocks.length > 0) {
+          blocks[0].focus?.();
+          return;
+        }
+        applyBtn.focus?.();
+      }
+    }
+
+    // ─── Full Rendering (preserves scrollTop & optional focus / refresh glide) ─
+    function render({ animateRefresh = false, focusHint = null } = {}) {
       const prevScrollTop = body.scrollTop;
       while (body.firstChild) body.firstChild.remove();
 
@@ -278,6 +321,14 @@ export const showPreviewModal = ({
 
       updateSummaryAndFooter();
       body.scrollTop = prevScrollTop;
+
+      if (animateRefresh && !done) {
+        void animateOverlay(win, body, [
+          { opacity: 0.72, transform: "translate3d(0, 4px, 0)" },
+          { opacity: 1, transform: "translate3d(0, 0, 0)" },
+        ], { duration: REFRESH_ENTER_MS, easing: EASE_OUT_EXPO });
+      }
+      if (focusHint) restoreFocusTarget(focusHint);
     }
 
     function renameNewGroup(groupObj, nextRawName) {
@@ -306,7 +357,8 @@ export const showPreviewModal = ({
       return true;
     }
 
-    function excludeTabFromGroup(tabInfo, groupObj, kind) {
+    function excludeTabFromGroup(tabInfo, groupObj, kind, tabIdx = 0) {
+      const groupKey = kind === "new" ? newKey(groupObj.name) : existingKey(groupObj.name);
       if (kind === "new") {
         const idx = groupObj.tabs.indexOf(tabInfo);
         if (idx === -1) return;
@@ -328,7 +380,7 @@ export const showPreviewModal = ({
         if (!remaining) kept.delete(existingKey(groupObj.name));
       }
       currentPlan.skipped.push(tabInfo);
-      render();
+      render({ focusHint: { type: "exclude", groupKey, tabIdx } });
     }
 
     function renderGroupBlock(g, kind) {
@@ -338,6 +390,7 @@ export const showPreviewModal = ({
       if (isKeptInitial) classes.push("zao-kept");
       if (kind === "existing") classes.push("zao-preview-group-existing");
       const block = h("div", { class: classes.join(" ") });
+      block.dataset.zaoGroupKey = getKey();
       block.setAttribute("role", "button");
       block.setAttribute("aria-pressed", isKeptInitial ? "true" : "false");
       block.tabIndex = 0;
@@ -358,7 +411,7 @@ export const showPreviewModal = ({
 
       const startInlineRename = (e) => {
         e?.stopPropagation?.();
-        if (kind !== "new" || headLeft.querySelector(".zao-preview-rename-input")) return;
+        if (done || kind !== "new" || headLeft.querySelector(".zao-preview-rename-input")) return;
         const input = h("input", { class: "zao-preview-rename-input" });
         input.type = "text";
         input.value = g.name;
@@ -366,7 +419,7 @@ export const showPreviewModal = ({
 
         let finished = false;
         const finish = (commit) => {
-          if (finished) return;
+          if (finished || done) return;
           finished = true;
           const nextValue = input.value;
           input.replaceWith(nameEl);
@@ -374,6 +427,7 @@ export const showPreviewModal = ({
             const changed = renameNewGroup(g, nextValue);
             if (changed && nameEl.isConnected) {
               nameEl.textContent = g.name;
+              block.dataset.zaoGroupKey = getKey();
               updateSummaryAndFooter();
             }
           }
@@ -390,7 +444,7 @@ export const showPreviewModal = ({
 
         nameEl.replaceWith(input);
         input.focus();
-        input.select();
+        input.select?.();
       };
 
       if (kind === "new") {
@@ -412,6 +466,7 @@ export const showPreviewModal = ({
       block.appendChild(head);
 
       const toggleInPlace = () => {
+        if (done) return;
         const key = getKey();
         const nextKept = !kept.has(key);
         if (nextKept) kept.add(key);
@@ -435,9 +490,9 @@ export const showPreviewModal = ({
       });
 
       const ul = h("ul", { class: "zao-preview-tab-list" });
-      for (const t of g.tabs) {
-        ul.appendChild(renderTabRow(t, () => excludeTabFromGroup(t, g, kind)));
-      }
+      g.tabs.forEach((t, tabIdx) => {
+        ul.appendChild(renderTabRow(t, () => excludeTabFromGroup(t, g, kind, tabIdx)));
+      });
       block.appendChild(ul);
       return block;
     }
@@ -540,7 +595,7 @@ export const showPreviewModal = ({
     };
 
     async function runWithSpinner(activeBtn, fn) {
-      if (busy) return;
+      if (busy || done) return;
       busy = true;
       const allControls = [
         reassignToPlannedBtn,
@@ -560,8 +615,10 @@ export const showPreviewModal = ({
       activeBtn.appendChild(spinner);
       activeBtn.setAttribute("aria-busy", "true");
 
+      let updated = false;
       try {
         await fn();
+        updated = true;
       } catch (e) {
         console.error(`${LOG} preview modal: action failed:`, e);
       } finally {
@@ -570,7 +627,7 @@ export const showPreviewModal = ({
         activeBtn.removeAttribute("aria-busy");
         activeBtn.textContent = originalText;
         for (let i = 0; i < allControls.length; i++) allControls[i].disabled = wasDisabled[i];
-        if (!done) render();
+        if (!done) render({ animateRefresh: updated });
       }
     }
 
@@ -689,6 +746,7 @@ export const showPreviewModal = ({
 
     // ─── Apply ─────────────────────────────────────────────────────────────
     function onApplyClick() {
+      if (busy || done) return;
       const droppedTabs = [];
       const finalNewGroups = currentPlan.newGroups.filter((g) => {
         if (kept.has(newKey(g.name))) return true;
@@ -707,31 +765,123 @@ export const showPreviewModal = ({
       });
     }
 
-    // ─── Cancel paths & AbortSignal ────────────────────────────────────────
+    // ─── Cancel paths, backdrop drag guard, Ctrl/Cmd+Enter & AbortSignal ───
+    let pointerDownTarget = null;
+    dialog.addEventListener("pointerdown", (e) => {
+      pointerDownTarget = e.target;
+    });
+    dialog.addEventListener("mousedown", (e) => {
+      pointerDownTarget = e.target;
+    });
     dialog.addEventListener("cancel", (e) => {
       e.preventDefault();
       cleanup(null);
     });
     dialog.addEventListener("click", (e) => {
-      if (e.target === dialog) cleanup(null);
+      const downTarget = pointerDownTarget;
+      pointerDownTarget = null;
+      // Ignore drags that started inside the dialog and released on the backdrop.
+      if (e.target === dialog && (downTarget === null || downTarget === dialog)) {
+        cleanup(null);
+      }
+    });
+    dialog.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !busy && !done) {
+        if (e.target?.closest?.(".zao-preview-rename-input")) return;
+        e.preventDefault();
+        onApplyClick();
+      }
     });
 
-    const onAbort = () => cleanup(null);
+    // ─── Lifecycle (interruptible smooth GPU exit animation) ───────────────
+    let done = false;
+    let finalized = false;
+    let pendingResult = null;
+    let backdropAnim = null;
+
+    const finalizeNow = () => {
+      if (finalized) return;
+      finalized = true;
+      if (activeModalDismiss === forceImmediateClose) activeModalDismiss = null;
+      try { signal?.removeEventListener?.("abort", onAbort); } catch {}
+      try { win?.removeEventListener?.("unload", onUnload); } catch {}
+      try { dialog.close?.(); } catch {}
+      try { dialog.remove(); } catch {}
+      cancelOverlayAnimation(dialog);
+      cancelOverlayAnimation(body);
+      if (backdropAnim) {
+        try { backdropAnim.cancel?.(); } catch {}
+        backdropAnim = null;
+      }
+      if (previouslyFocused && previouslyFocused.isConnected && typeof previouslyFocused.focus === "function") {
+        try { previouslyFocused.focus({ preventScroll: true }); } catch {
+          try { previouslyFocused.focus(); } catch {}
+        }
+      }
+      console.log(`${LOG} preview modal closed (apply=${pendingResult !== null})`);
+      resolve(pendingResult);
+    };
+
+    const forceImmediateClose = () => {
+      if (!done) {
+        done = true;
+        pendingResult = null;
+      }
+      finalizeNow();
+    };
+
+    function cleanup(result, { immediate = false } = {}) {
+      if (done) {
+        if (immediate) finalizeNow();
+        return;
+      }
+      done = true;
+      pendingResult = result;
+      dialog.setAttribute("data-zao-closing", "true");
+      dialog.style.pointerEvents = "none";
+
+      const canAnimate =
+        !immediate &&
+        !win?.closed &&
+        !prefersReducedMotion(win) &&
+        typeof dialog.animate === "function" &&
+        dialog.isConnected;
+
+      if (!canAnimate) {
+        finalizeNow();
+        return;
+      }
+
+      try {
+        backdropAnim = dialog.animate(
+          [{ opacity: 1 }, { opacity: 0 }],
+          { duration: DIALOG_EXIT_MS, easing: EASE_IN_EXIT, fill: "forwards", pseudoElement: "::backdrop" },
+        );
+      } catch {
+        backdropAnim = null;
+      }
+
+      void animateOverlay(
+        win,
+        dialog,
+        [
+          { opacity: 1, transform: "translate3d(0, 0, 0) scale(1)" },
+          { opacity: 0, transform: "translate3d(0, 6px, 0) scale(0.98)" },
+        ],
+        { duration: DIALOG_EXIT_MS, easing: EASE_IN_EXIT, keepFinalFrame: true, signal },
+      ).finally(finalizeNow);
+    }
+
+    const onAbort = () => cleanup(null, { immediate: true });
+    const onUnload = () => cleanup(null, { immediate: true });
     if (signal && typeof signal.addEventListener === "function") {
       signal.addEventListener("abort", onAbort, { once: true });
     }
-
-    // ─── Lifecycle ─────────────────────────────────────────────────────────
-    let done = false;
-    function cleanup(result) {
-      if (done) return;
-      done = true;
-      try { signal?.removeEventListener?.("abort", onAbort); } catch {}
-      try { dialog.close(); } catch {}
-      dialog.remove();
-      console.log(`${LOG} preview modal closed (apply=${result !== null})`);
-      resolve(result);
+    if (win && typeof win.addEventListener === "function") {
+      win.addEventListener("unload", onUnload, { once: true });
     }
+
+    activeModalDismiss = forceImmediateClose;
 
     render();
     document.body.appendChild(dialog);

@@ -1,9 +1,10 @@
 // Zen Tab Sorting — Searchable "Move to Folder…" Quick-Pick Popover (Q3 & Q8).
 //
 // Opens from #tabContextMenu for either a single right-clicked tab or all
-// multi-selected tabs. Provides live search, full keyboard navigation,
-// inline "+ New Folder…" creation, and a smart "Save as rule" checkbox that
-// auto-selects domain vs. URL path pattern for multi-topic platforms.
+// multi-selected tabs. Provides live search, full keyboard navigation (Arrows,
+// Home/End, Enter, Escape, ARIA combobox), inline "+ New Folder…" creation,
+// smooth Zen-native GPU enter/exit animations, and a smart "Save as rule"
+// checkbox that auto-selects domain vs. URL path pattern for multi-topic platforms.
 
 import { LOG, HTML_NS, bgForName, isZenColorName, isValidHex } from "./config.mjs";
 import { getTabUrl } from "./tabs.mjs";
@@ -24,10 +25,21 @@ import {
   normalizeUrlPattern,
 } from "./rules.mjs";
 import { getLocale } from "./i18n.mjs";
+import {
+  animateOverlay,
+  cancelOverlayAnimation,
+  EASE_IN_EXIT,
+  EASE_OUT_EXPO,
+  prefersReducedMotion,
+} from "./sort-motion.mjs";
 
 const SPLIT_VIEW_SELECTOR = "tab-group[split-view-group], tab-split-view-wrapper";
 const POPOVER_CLASS = "zao-move-folder-popover";
+const POPOVER_EXIT_MS = 120;
+const CREATE_ROW_ENTER_MS = 140;
 const ACTIVE_POPOVERS = new WeakMap();
+const CLOSING_POPOVERS = new WeakMap();
+let popoverSeq = 0;
 
 const LOCALIZED = {
   en: {
@@ -493,15 +505,25 @@ const createFolderForTabs = (win, tabs, label, workspaceId) => {
 
 // ─── Quick-Pick Popover UI ───────────────────────────────────────────────────
 
-export const closeMoveToFolderPopover = (win = globalThis.window) => {
-  const active = ACTIVE_POPOVERS.get(win);
+const flushClosingPopovers = (win) => {
+  const closing = win ? CLOSING_POPOVERS.get(win) : null;
+  if (!closing) return;
+  CLOSING_POPOVERS.delete(win);
+  for (const entry of [...closing]) {
+    try { entry.finalize(); } catch {}
+  }
+};
+
+export const closeMoveToFolderPopover = (win = globalThis.window, { immediate = false } = {}) => {
+  if (immediate) flushClosingPopovers(win);
+  const active = win ? ACTIVE_POPOVERS.get(win) : null;
   if (active) {
-    active.close();
+    active.close({ immediate });
     return;
   }
   try {
     win?.document?.querySelectorAll?.(`.${POPOVER_CLASS}`)?.forEach((el) => {
-      if (typeof el._zaoClose === "function") el._zaoClose();
+      if (typeof el._zaoClose === "function") el._zaoClose({ immediate });
       else el.remove();
     });
   } catch {}
@@ -517,19 +539,35 @@ const createHtml = (doc, tag, className = "") => {
 
 const resolveAnchorPoint = (win, anchor) => {
   if (anchor && typeof anchor.x === "number" && typeof anchor.y === "number") {
-    return { left: anchor.x, top: anchor.y, bottom: anchor.y, right: anchor.x };
+    return {
+      left: anchor.x,
+      top: anchor.y,
+      bottom: anchor.y,
+      right: anchor.x,
+      isElement: false,
+    };
   }
   if (anchor && typeof anchor.getBoundingClientRect === "function") {
     const r = anchor.getBoundingClientRect();
     if (r && (r.width > 0 || r.height > 0 || r.left > 0 || r.top > 0)) {
-      return { left: r.right + 6, top: r.top, bottom: r.bottom, right: r.right };
+      return {
+        left: r.right + 6,
+        top: r.top,
+        bottom: r.bottom,
+        right: r.right,
+        anchorLeft: r.left,
+        isElement: true,
+      };
     }
   }
+  const fallbackX = Math.round((win.innerWidth || 800) * 0.25);
+  const fallbackY = Math.round((win.innerHeight || 600) * 0.25);
   return {
-    left: Math.round((win.innerWidth || 800) * 0.25),
-    top: Math.round((win.innerHeight || 600) * 0.25),
-    bottom: Math.round((win.innerHeight || 600) * 0.25),
-    right: Math.round((win.innerWidth || 800) * 0.25),
+    left: fallbackX,
+    top: fallbackY,
+    bottom: fallbackY,
+    right: fallbackX,
+    isElement: false,
   };
 };
 
@@ -545,11 +583,16 @@ export const openMoveToFolderPopover = (win = globalThis.window, targetTabs = []
   const doc = win?.document;
   if (!doc) return null;
 
-  closeMoveToFolderPopover(win);
+  // Immediately clear any open or mid-exit popover so rapid re-opens never overlap.
+  closeMoveToFolderPopover(win, { immediate: true });
 
   const rawTabs = Array.isArray(targetTabs) ? targetTabs : targetTabs ? [targetTabs] : [];
   const tabs = rawTabs.filter(isTabMovableToFolder);
   if (tabs.length === 0) return null;
+
+  const previouslyFocused = doc.activeElement || null;
+  const seq = ++popoverSeq;
+  const listId = `zao-mf-list-${seq}`;
 
   const workspaceId =
     tabs[0].getAttribute?.("zen-workspace-id") ||
@@ -580,11 +623,15 @@ export const openMoveToFolderPopover = (win = globalThis.window, targetTabs = []
   header.append(title, escBadge);
   pop.appendChild(header);
 
-  // Search box
+  // Search box (ARIA combobox wired to listbox + active descendant)
   const searchWrap = createHtml(doc, "div", "zao-mf-search-wrap");
   const searchInput = createHtml(doc, "input", "zao-mf-search");
   searchInput.type = "search";
   searchInput.placeholder = msg("searchPlaceholder", null, win);
+  searchInput.setAttribute("role", "combobox");
+  searchInput.setAttribute("aria-autocomplete", "list");
+  searchInput.setAttribute("aria-expanded", "true");
+  searchInput.setAttribute("aria-controls", listId);
   searchInput.setAttribute("aria-label", msg("searchAria", null, win));
   searchInput.setAttribute("autocomplete", "off");
   searchInput.spellcheck = false;
@@ -593,12 +640,19 @@ export const openMoveToFolderPopover = (win = globalThis.window, targetTabs = []
 
   // List container
   const listEl = createHtml(doc, "div", "zao-mf-list");
+  listEl.id = listId;
   listEl.setAttribute("role", "listbox");
   pop.appendChild(listEl);
 
-  // Inline create-folder row (revealed when clicking "+ New Folder…" with empty query)
+  // Inline create-folder row (revealed when clicking "+ New Folder…" with empty query).
+  // Explicitly sync display:"none" alongside `hidden` because `.zao-mf-create-row`
+  // sets `display: flex` in CSS.
   const createRow = createHtml(doc, "div", "zao-mf-create-row");
-  createRow.hidden = true;
+  const setCreateRowVisible = (visible) => {
+    createRow.hidden = !visible;
+    createRow.style.display = visible ? "" : "none";
+  };
+  setCreateRowVisible(false);
   const createInput = createHtml(doc, "input", "zao-mf-create-input");
   createInput.type = "text";
   createInput.placeholder = msg("newFolderPlaceholder", null, win);
@@ -634,13 +688,54 @@ export const openMoveToFolderPopover = (win = globalThis.window, targetTabs = []
   }
 
   let closed = false;
+  let finalized = false;
   let attachTimer = null;
   let visibleEntries = [];
   let activeIndex = 0;
 
-  const setActiveIndex = (idx) => {
+  // Prevent stationary mouse cursor from hijacking keyboard ArrowUp/ArrowDown navigation
+  // when scrollIntoView shifts rows beneath the cursor.
+  let keyboardNavActive = false;
+  let lastPointerX = null;
+  let lastPointerY = null;
+  listEl.addEventListener("mousemove", (e) => {
+    if (typeof e?.clientX === "number" && typeof e?.clientY === "number") {
+      if (
+        lastPointerX === null ||
+        Math.abs(e.clientX - lastPointerX) >= 2 ||
+        Math.abs(e.clientY - lastPointerY) >= 2
+      ) {
+        lastPointerX = e.clientX;
+        lastPointerY = e.clientY;
+        keyboardNavActive = false;
+      }
+    } else {
+      keyboardNavActive = false;
+    }
+  });
+
+  const revealCreateRow = () => {
+    const wasHidden = createRow.hidden;
+    setCreateRowVisible(true);
+    if (wasHidden) {
+      void animateOverlay(
+        win,
+        createRow,
+        [
+          { opacity: 0, transform: "translate3d(0, -4px, 0)" },
+          { opacity: 1, transform: "translate3d(0, 0, 0)" },
+        ],
+        { duration: CREATE_ROW_ENTER_MS, easing: EASE_OUT_EXPO },
+      );
+    }
+    try { createInput.focus({ preventScroll: true }); } catch { createInput.focus?.(); }
+  };
+
+  const setActiveIndex = (idx, { fromKeyboard = false } = {}) => {
+    if (fromKeyboard) keyboardNavActive = true;
     if (visibleEntries.length === 0) {
       activeIndex = -1;
+      searchInput.removeAttribute("aria-activedescendant");
       return;
     }
     const len = visibleEntries.length;
@@ -650,6 +745,7 @@ export const openMoveToFolderPopover = (win = globalThis.window, targetTabs = []
       entry.row.classList.toggle("zao-mf-item-active", isSelected);
       entry.row.setAttribute("aria-selected", isSelected ? "true" : "false");
       if (isSelected) {
+        if (entry.row.id) searchInput.setAttribute("aria-activedescendant", entry.row.id);
         try { entry.row.scrollIntoView?.({ block: "nearest" }); } catch {}
       }
     });
@@ -671,8 +767,7 @@ export const openMoveToFolderPopover = (win = globalThis.window, targetTabs = []
   const executeCreateFolder = (name) => {
     const trimmed = String(name || "").trim();
     if (!trimmed) {
-      createRow.hidden = false;
-      createInput.focus();
+      revealCreateRow();
       return;
     }
     const created = createFolderForTabs(win, tabs, trimmed, workspaceId);
@@ -680,6 +775,24 @@ export const openMoveToFolderPopover = (win = globalThis.window, targetTabs = []
       maybeSaveRule(trimmed, created.color || null);
     }
     close();
+  };
+
+  const onRowHover = (row, event) => {
+    const hasCoords = typeof event?.clientX === "number" && typeof event?.clientY === "number";
+    if (keyboardNavActive && hasCoords) {
+      if (
+        lastPointerX !== null &&
+        Math.abs(event.clientX - lastPointerX) < 2 &&
+        Math.abs(event.clientY - lastPointerY) < 2
+      ) {
+        return;
+      }
+      lastPointerX = event.clientX;
+      lastPointerY = event.clientY;
+      keyboardNavActive = false;
+    }
+    const idx = visibleEntries.findIndex((entry) => entry.row === row);
+    if (idx !== -1) setActiveIndex(idx);
   };
 
   const renderList = () => {
@@ -699,6 +812,7 @@ export const openMoveToFolderPopover = (win = globalThis.window, targetTabs = []
     } else {
       for (const folder of filtered) {
         const row = createHtml(doc, "button", "zao-mf-item");
+        row.id = `zao-mf-opt-${seq}-${visibleEntries.length}`;
         row.type = "button";
         row.setAttribute("role", "option");
         if (folder.isCurrent) row.classList.add("zao-mf-item-current");
@@ -731,10 +845,7 @@ export const openMoveToFolderPopover = (win = globalThis.window, targetTabs = []
           e.stopPropagation();
           executeExistingFolder(folder);
         });
-        row.addEventListener("mouseenter", () => {
-          const idx = visibleEntries.findIndex((entry) => entry.row === row);
-          if (idx !== -1) setActiveIndex(idx);
-        });
+        row.addEventListener("mouseenter", (e) => onRowHover(row, e));
 
         listEl.appendChild(row);
         visibleEntries.push({ kind: "folder", folder, row });
@@ -744,6 +855,7 @@ export const openMoveToFolderPopover = (win = globalThis.window, targetTabs = []
     // "+ New Folder…" / "+ Create "<query>"" action row
     if (!hasExactMatch) {
       const newRow = createHtml(doc, "button", "zao-mf-item zao-mf-item-new");
+      newRow.id = `zao-mf-opt-${seq}-${visibleEntries.length}`;
       newRow.type = "button";
       newRow.setAttribute("role", "option");
       const labelSpan = createHtml(doc, "span", "zao-mf-name");
@@ -757,14 +869,10 @@ export const openMoveToFolderPopover = (win = globalThis.window, targetTabs = []
         if (query) {
           executeCreateFolder(query);
         } else {
-          createRow.hidden = false;
-          createInput.focus();
+          revealCreateRow();
         }
       });
-      newRow.addEventListener("mouseenter", () => {
-        const idx = visibleEntries.findIndex((entry) => entry.row === newRow);
-        if (idx !== -1) setActiveIndex(idx);
-      });
+      newRow.addEventListener("mouseenter", (e) => onRowHover(newRow, e));
       listEl.appendChild(newRow);
       visibleEntries.push({ kind: "create", query, row: newRow });
     }
@@ -774,7 +882,7 @@ export const openMoveToFolderPopover = (win = globalThis.window, targetTabs = []
 
   searchInput.addEventListener("input", () => {
     if (!createRow.hidden && searchInput.value.trim()) {
-      createRow.hidden = true;
+      setCreateRowVisible(false);
     }
     renderList();
   });
@@ -783,11 +891,19 @@ export const openMoveToFolderPopover = (win = globalThis.window, targetTabs = []
     if (e.key === "ArrowDown") {
       e.preventDefault();
       e.stopPropagation();
-      setActiveIndex(activeIndex + 1);
+      setActiveIndex(activeIndex + 1, { fromKeyboard: true });
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       e.stopPropagation();
-      setActiveIndex(activeIndex - 1);
+      setActiveIndex(activeIndex - 1, { fromKeyboard: true });
+    } else if (e.key === "Home" && visibleEntries.length > 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      setActiveIndex(0, { fromKeyboard: true });
+    } else if (e.key === "End" && visibleEntries.length > 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      setActiveIndex(visibleEntries.length - 1, { fromKeyboard: true });
     } else if (e.key === "Enter") {
       e.preventDefault();
       e.stopPropagation();
@@ -795,14 +911,11 @@ export const openMoveToFolderPopover = (win = globalThis.window, targetTabs = []
       if (!entry) return;
       if (entry.kind === "folder") executeExistingFolder(entry.folder);
       else if (entry.query) executeCreateFolder(entry.query);
-      else {
-        createRow.hidden = false;
-        createInput.focus();
-      }
+      else revealCreateRow();
     } else if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
-      close();
+      close({ restoreFocus: true });
     }
   });
 
@@ -813,8 +926,8 @@ export const openMoveToFolderPopover = (win = globalThis.window, targetTabs = []
       executeCreateFolder(createInput.value);
     } else if (e.key === "Escape") {
       e.preventDefault();
-      createRow.hidden = true;
-      searchInput.focus();
+      setCreateRowVisible(false);
+      try { searchInput.focus({ preventScroll: true }); } catch { searchInput.focus?.(); }
     }
   });
 
@@ -832,11 +945,12 @@ export const openMoveToFolderPopover = (win = globalThis.window, targetTabs = []
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
-      close();
+      close({ restoreFocus: true });
     }
   };
 
   const onWindowBlur = () => close();
+  const onWindowUnload = () => close({ immediate: true });
 
   const positionPopover = () => {
     const pt = resolveAnchorPoint(win, anchor || tabs[0]);
@@ -844,16 +958,54 @@ export const openMoveToFolderPopover = (win = globalThis.window, targetTabs = []
     const w = rect.width || 280;
     const h = rect.height || 320;
     const pad = 10;
-    const maxLeft = Math.max(pad, (win.innerWidth || 1024) - w - pad);
-    const maxTop = Math.max(pad, (win.innerHeight || 768) - h - pad);
-    const left = Math.min(Math.max(pad, pt.left), maxLeft);
-    const top = Math.min(Math.max(pad, pt.top), maxTop);
+    const viewportW = win.innerWidth || 1024;
+    const viewportH = win.innerHeight || 768;
+    const maxLeft = Math.max(pad, viewportW - w - pad);
+    const maxTop = Math.max(pad, viewportH - h - pad);
+
+    let left = pt.left;
+    let flippedLeft = false;
+    if (pt.isElement && left + w + pad > viewportW && pt.anchorLeft - w - 6 >= pad) {
+      left = pt.anchorLeft - w - 6;
+      flippedLeft = true;
+    }
+    left = Math.min(Math.max(pad, left), maxLeft);
+
+    let top = pt.top;
+    let flippedAbove = false;
+    if (top + h + pad > viewportH && pt.bottom - h >= pad) {
+      top = pt.bottom - h;
+      flippedAbove = true;
+    }
+    top = Math.min(Math.max(pad, top), maxTop);
+
     pop.style.left = `${Math.round(left)}px`;
     pop.style.top = `${Math.round(top)}px`;
+    pop.style.transformOrigin = `${flippedAbove ? "bottom" : "top"} ${flippedLeft ? "right" : "left"}`;
   };
 
-  const close = () => {
-    if (closed) return;
+  let closingEntry = null;
+  const finalizeRemoval = () => {
+    if (finalized) return;
+    finalized = true;
+    if (closingEntry) {
+      const set = CLOSING_POPOVERS.get(win);
+      if (set) {
+        set.delete(closingEntry);
+        if (set.size === 0) CLOSING_POPOVERS.delete(win);
+      }
+      closingEntry = null;
+    }
+    try { pop.remove(); } catch {}
+    cancelOverlayAnimation(pop);
+    cancelOverlayAnimation(createRow);
+  };
+
+  const close = ({ immediate = false, restoreFocus = false } = {}) => {
+    if (closed) {
+      if (immediate) finalizeRemoval();
+      return;
+    }
     closed = true;
     if (attachTimer != null) {
       (win.clearTimeout || clearTimeout)(attachTimer);
@@ -863,8 +1015,47 @@ export const openMoveToFolderPopover = (win = globalThis.window, targetTabs = []
     try { doc.removeEventListener("keydown", onGlobalKeydown, true); } catch {}
     try { win.removeEventListener("blur", onWindowBlur); } catch {}
     try { win.removeEventListener("resize", positionPopover); } catch {}
+    try { win.removeEventListener("unload", onWindowUnload); } catch {}
     if (ACTIVE_POPOVERS.get(win)?.pop === pop) ACTIVE_POPOVERS.delete(win);
-    try { pop.remove(); } catch {}
+
+    pop.setAttribute("data-zao-closing", "true");
+    pop.style.pointerEvents = "none";
+
+    if (restoreFocus && previouslyFocused?.isConnected && typeof previouslyFocused.focus === "function") {
+      try { previouslyFocused.focus({ preventScroll: true }); } catch {
+        try { previouslyFocused.focus(); } catch {}
+      }
+    }
+
+    const canAnimate =
+      !immediate &&
+      !win.closed &&
+      !prefersReducedMotion(win) &&
+      typeof pop.animate === "function" &&
+      pop.isConnected;
+
+    if (!canAnimate) {
+      finalizeRemoval();
+      return;
+    }
+
+    let set = CLOSING_POPOVERS.get(win);
+    if (!set) {
+      set = new Set();
+      CLOSING_POPOVERS.set(win, set);
+    }
+    closingEntry = { pop, finalize: finalizeRemoval };
+    set.add(closingEntry);
+
+    void animateOverlay(
+      win,
+      pop,
+      [
+        { opacity: 1, transform: "translate3d(0, 0, 0) scale(1)" },
+        { opacity: 0, transform: "translate3d(0, -4px, 0) scale(0.97)" },
+      ],
+      { duration: POPOVER_EXIT_MS, easing: EASE_IN_EXIT, keepFinalFrame: true },
+    ).finally(finalizeRemoval);
   };
 
   pop._zaoClose = close;
@@ -872,6 +1063,9 @@ export const openMoveToFolderPopover = (win = globalThis.window, targetTabs = []
   host.appendChild(pop);
   renderList();
   positionPopover();
+
+  // Focus immediately so fast typists never lose their first keystroke.
+  try { searchInput.focus({ preventScroll: true }); } catch { searchInput.focus?.(); }
 
   const handle = { pop, close };
   ACTIVE_POPOVERS.set(win, handle);
@@ -883,7 +1077,10 @@ export const openMoveToFolderPopover = (win = globalThis.window, targetTabs = []
     doc.addEventListener("keydown", onGlobalKeydown, true);
     win.addEventListener("blur", onWindowBlur);
     win.addEventListener("resize", positionPopover, { passive: true });
-    try { searchInput.focus({ preventScroll: true }); } catch { searchInput.focus?.(); }
+    win.addEventListener("unload", onWindowUnload, { once: true });
+    if (doc.activeElement !== searchInput && doc.activeElement !== createInput) {
+      try { searchInput.focus({ preventScroll: true }); } catch { searchInput.focus?.(); }
+    }
   }, 0);
 
   return handle;
