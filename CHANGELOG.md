@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.17.0 — 2026-11-27
+
+### Added
+- **Zia-faithful live folder dragging:** Dragging a folder translates the actual folder element with its exact Zia/Zen styling (wash, border, icon, chevron), subtle lift shadow, zero old-slot ghost, and smooth `240ms` Zen-style drop fade-in & landing settle.
+- **Auto-collapse on drag start & auto-re-expand on drop:** Dragging an expanded folder automatically collapses it to a single tab row while moving and smoothly re-expands it once placed.
+- **4-layer anti-nesting protection:** Folder-into-folder nesting is blocked across `dragover`, `handle_drop`, and `folder-sync` while regular tabs still drop cleanly into folders (with 650 ms hover auto-expand).
+- **Observable 3-phase Space-to-Space animations:** Cross-Space sorting now plays a departure lift & glow (`200ms`), staggered curved Bezier flight (`520–680ms`) straight into the real target Space icon in the Zen sidebar, target Space arrival pulse (`~290ms`), and smooth FLIP gap collapse.
+- **Zia theme awareness (`data-zao-zia="true"`):** Automatic Zia detection cleanly yields standalone folder surfaces and double-borders while strictly preserving `(0,3,x)` header specificity.
+
+### Improved
+- **Smooth sibling folder sliding:** Applied inline `!important` `transform` transitions with midpoint hysteresis on visible sibling boxes so folders glide smoothly instead of popping during drags.
+- **Space-to-Space Jev routing:** Recognizes German & English catch-all Spaces (`Allgemein`, `Sonstiges`, `General`, `Default`, `Inbox`, etc.) with fallback-only criteria and improved topic thresholds while enforcing strict atomic folder packages and preserving active loose tabs.
+- **Folder & UI motion polish:** Silky interruptible folder open/close animations (`overflow-y: clip; overflow-x: visible`), GPU cross-fading `.zao-folder-tab-count` pills, right-click-only rename (double-click rename disabled), and smooth exit animations across modals, popovers, toasts, and settings UI.
+
 ## 1.16.0 — 2026-11-02
 
 ### Fixed
