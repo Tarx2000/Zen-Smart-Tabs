@@ -396,6 +396,12 @@ test("CSS collapse rules allow mid-collapse WAAPI, honor data-zao-drag-collapse,
     folderCss.includes("scale: var(--zen-active-tab-scale, 0.985);"),
     "styles/folder-engine.css must match Zen's native tab active press scale",
   );
+  assert.ok(
+    folderCss.includes("#tabbrowser-tabs tab-group:not([split-view-group])[zia-shift]") &&
+      folderCss.includes("transition: transform 100ms ease-out !important;") &&
+      folderCss.includes("#tabbrowser-tabs tab-group:not([split-view-group])[zia-landing]"),
+    "styles/folder-engine.css must restore Zia's [zia-shift] 100ms ease-out slide and [zia-landing] guard on non-split tab-groups",
+  );
 
   // Library shadow-DOM SVG icon + reduced-motion parity
   assert.ok(

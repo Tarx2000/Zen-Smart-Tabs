@@ -23,6 +23,21 @@
   display: none !important;
 }
 
+/* ---- Zia drag-engine parity: Zia's [zia-shift] rule omits non-split tab-group while its
+        folder rule forces transition: none !important. Restore Zia's exact 100ms ease-out
+        slide on [zia-shift] (specificity 1,2,1 beats Zia's 0,3,1 across all sidebar modes)
+        and WAAPI landing immunity on [zia-landing]. ---- */
+#tabbrowser-tabs tab-group:not([split-view-group])[zia-shift] {
+  position: relative !important;
+  transform: translateY(var(--zia-drag-y)) !important;
+  transition: transform 100ms ease-out !important;
+  z-index: 1 !important;
+}
+#tabbrowser-tabs tab-group:not([split-view-group])[zia-landing] {
+  transition: none !important;
+  visibility: visible !important;
+}
+
 /* ---- Collapsed folders hide inactive tabs cleanly unless mid-collapse WAAPI ---- */
 #tabbrowser-tabs tab-group[atg-folder-look][collapsed]:not([split-view-group]):not([data-zao-collapsing="true"]):not([drag-image]) > .tab-group-container > tab:not([atg-folder-active]):not([selected]),
 #tabbrowser-tabs tab-group[atg-folder-look][collapsed]:not([split-view-group]):not([data-zao-collapsing="true"]):not([drag-image]) > .tab-group-container > tab-group:not([split-view-group]):not(:has(tab[atg-folder-active], tab[selected])) {

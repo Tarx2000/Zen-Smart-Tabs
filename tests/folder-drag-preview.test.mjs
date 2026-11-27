@@ -7,7 +7,9 @@ import {
   LANDING_SETTLE_DURATION_MS,
   LANDING_SETTLE_EASING,
   SIBLING_SHIFT_TRANSITION,
+  ZIA_LANDING_ANIM_ID,
   computeEdgeScrollVelocity,
+  computeRowPitch,
   computeSiblingShifts,
   findOutermostFolder,
   resolveDropPlacementFromSlot,
@@ -698,8 +700,8 @@ test("folder drag: translates real folder element in place (exact Zia/Zen design
     assert.equal(tab2.style.getPropertyValue("transition"), SIBLING_SHIFT_TRANSITION);
     assert.equal(tab2.style.getPropertyPriority("transition"), "important");
     assert.equal(tab2.getAttribute("data-zao-drag-shift"), "true");
-    assert.equal(tab0.style.getPropertyValue("transform"), "");
-    assert.equal(f3.group.style.getPropertyValue("transform"), "");
+    assert.equal(tab0.style.getPropertyValue("transform"), "translate3d(0, 0px, 0)");
+    assert.equal(f3.group.style.getPropertyValue("transform"), "translate3d(0, 0px, 0)");
 
     // Refreshing snapshots mid-drag (e.g. on scroll) keeps dragged folder originIndex intact!
     win._zaoGroupDrag.invalidateDragCache();
@@ -717,7 +719,7 @@ test("folder drag: translates real folder element in place (exact Zia/Zen design
     assert.equal(dragData.dropElement, f3.group);
     assert.equal(dragData.dropBefore, true, "Inside hysteresis band where f3 has not shifted, dropBefore MUST stay true");
     assert.equal(tab2.style.getPropertyValue("transform"), "translate3d(0, -36px, 0)");
-    assert.equal(f3.group.style.getPropertyValue("transform"), "");
+    assert.equal(f3.group.style.getPropertyValue("transform"), "translate3d(0, 0px, 0)");
 
     // 4. Hover bottom edge of f3 header (clientY = 142 >= 131 -> reorder after f3) -> tab2 & f3 shift UP by -36px
     const evEdge = makeDragOver(f3.labelEl, 142);
@@ -730,22 +732,22 @@ test("folder drag: translates real folder element in place (exact Zia/Zen design
     assert.equal(tab2.style.getPropertyValue("transform"), "translate3d(0, -36px, 0)");
     assert.equal(f3.group.style.getPropertyValue("transform"), "translate3d(0, -36px, 0)");
 
-    // 5. Drag UP past tab0 (clientY = 10 < 18 - 5) -> tab0 shifts DOWN by +36px, tab2 & f3 glide back to ""
+    // 5. Drag UP past tab0 (clientY = 10 < 18 - 5) -> tab0 shifts DOWN by +36px, tab2 & f3 glide back to numeric 0px
     const evUp = makeDragOver(tab0, 10);
     doc.dispatchEvent(evUp);
     assert.equal(tab0.style.getPropertyValue("transform"), "translate3d(0, 36px, 0)");
-    assert.equal(tab2.style.getPropertyValue("transform"), "");
+    assert.equal(tab2.style.getPropertyValue("transform"), "translate3d(0, 0px, 0)");
     assert.equal(tab2.style.getPropertyValue("transition"), SIBLING_SHIFT_TRANSITION, "Transition stays armed while sliding back to 0");
-    assert.equal(f3.group.style.getPropertyValue("transform"), "");
+    assert.equal(f3.group.style.getPropertyValue("transform"), "translate3d(0, 0px, 0)");
 
     // 6. dragleave to child inside tabContainer preserves shifts & full opacity
     doc.dispatchEvent({ type: "dragleave", target: tab0, relatedTarget: tab2 });
     assert.equal(tab0.style.getPropertyValue("transform"), "translate3d(0, 36px, 0)");
     assert.equal(f1.group.style.getPropertyValue("opacity"), "1");
 
-    // 7. dragleave outside tabContainer but still in window relaxes shifts & softly dims dragged card
+    // 7. dragleave outside tabContainer but still in window relaxes shifts to numeric 0px & softly dims dragged card
     doc.dispatchEvent({ type: "dragleave", target: tab0, relatedTarget: outsideEl });
-    assert.equal(tab0.style.getPropertyValue("transform"), "");
+    assert.equal(tab0.style.getPropertyValue("transform"), "translate3d(0, 0px, 0)");
     assert.equal(f1.group.style.getPropertyValue("opacity"), "0.85");
 
     // 8. dragleave outside window completely (relatedTarget = null) fades dragged card out
@@ -773,8 +775,9 @@ test("folder drag: translates real folder element in place (exact Zia/Zen design
     // Smooth drop fade-in & landing settle WAAPI played on real folder box (so Zia tab-group card & header settle together)
     assert.equal(f1.group._animations.length, 1, "Drop runs smooth fade-in & landing settle WAAPI on folder box");
     const landing = f1.group._animations[0];
-    assert.equal(landing.keyframes[0].opacity, 0.25);
+    assert.equal(landing.keyframes[0].opacity, 0.72);
     assert.equal(landing.keyframes[1].opacity, 1);
+    assert.equal(landing.id, ZIA_LANDING_ANIM_ID);
     assert.match(landing.keyframes[0].transform, /translate3d\(0, -?\d+px, 0\) scale\(1\.012\)/);
     assert.equal(landing.keyframes[1].transform, "translate3d(0, 0, 0) scale(1)");
     assert.equal(landing.options.duration, LANDING_SETTLE_DURATION_MS);
@@ -974,7 +977,7 @@ test("auto-collapse expanded folder (tab-group & zen-folder) on drag start, comp
       clientY: 20,
       dataTransfer: { types: ["application/x-moz-tabbrowser-tab"], mozGetDataAt: () => zenFolder.labelEl },
     });
-    assert.equal(zenSibling.group.style.getPropertyValue("transform"), "");
+    assert.equal(zenSibling.group.style.getPropertyValue("transform"), "translate3d(0, 0px, 0)");
     assert.equal(zenMid.header.style.getPropertyValue("transform"), "translate3d(0, 36px, 0)");
 
     doc.dispatchEvent({
@@ -2071,7 +2074,9 @@ test("drop fade-in & landing settle: coordinates with auto-re-expand, suppresses
     assert.equal(expFolder.group.hasAttribute(ATTR_DRAG_COLLAPSE), false);
     assert.equal(expFolder.group._animations.length, 1, "Landing fade-in + settle plays on non-contents folder box (keeping Zia card + header unified)");
     const anim1 = expFolder.group._animations[0];
-    assert.equal(anim1.keyframes[0].opacity, 0.25);
+    assert.equal(anim1.id, ZIA_LANDING_ANIM_ID, "Landing glide sets anim.id = 'zia-land' so Zia's wipe() loop never kills it");
+    assert.equal(expFolder.group.getAttribute("zia-landing"), "true", "Sets zia-landing='true' so Zia's [zia-settling] never zeroes transform mid-glide");
+    assert.equal(anim1.keyframes[0].opacity, 0.72);
     assert.equal(anim1.keyframes[0].transform, "translate3d(0, 16px, 0) scale(1.012)");
     assert.equal(anim1.keyframes[1].opacity, 1);
     assert.equal(anim1.keyframes[1].transform, "translate3d(0, 0, 0) scale(1)");
@@ -2082,6 +2087,7 @@ test("drop fade-in & landing settle: coordinates with auto-re-expand, suppresses
     // 2. Immediately starting a new drag cancels the in-flight landing animation before measuring baseline!
     service.startTabDrag({ clientY: 54 }, expFolder.labelEl, {});
     assert.equal(anim1.cancelled, true, "Re-dragging immediately cancels in-flight landing settle WAAPI");
+    assert.equal(expFolder.group.hasAttribute("zia-landing"), false, "Canceling landing clears zia-landing cleanly");
 
     // 3. Drop under prefers-reduced-motion: reduce skips landing WAAPI completely
     win.gReduceMotion = true;
@@ -2351,7 +2357,7 @@ test("WYSIWYG drop targeting: overrides Zen shifted-rect corruption in vacated s
     const evInGap = mkOver(strip, 128);
     doc.dispatchEvent(evInGap);
     service.handle_dragover(evInGap);
-    assert.equal(f3.group.style.getPropertyValue("transform"), "", "f3 stays unshifted in hysteresis band");
+    assert.equal(f3.group.style.getPropertyValue("transform"), "translate3d(0, 0px, 0)", "f3 stays at 0px in hysteresis band");
     assert.equal(dragData.dropElement, f3.group);
     assert.equal(dragData.dropBefore, true, "Hysteresis band & dropBefore stay 100% consistent");
 
@@ -2363,7 +2369,7 @@ test("WYSIWYG drop targeting: overrides Zen shifted-rect corruption in vacated s
     service.handle_dragover(evEss);
     assert.equal(dragData.dropElement, null, "#zen-essentials hover blocks dropElement");
     assert.equal(dragData.dropBefore, undefined);
-    assert.equal(tab2.style.getPropertyValue("transform"), "", "Cross-section hover relaxes sibling shifts");
+    assert.equal(tab2.style.getPropertyValue("transform"), "translate3d(0, 0px, 0)", "Cross-section hover relaxes sibling shifts to 0px");
     assert.ok(clearVisualsCalls > clearBeforeEss);
     assert.equal(indicatorCalls.length, indCountBeforeEss, "No drop indicator drawn over #zen-essentials");
 
@@ -2414,6 +2420,126 @@ test("WYSIWYG drop targeting: overrides Zen shifted-rect corruption in vacated s
     });
     assert.equal(nativeDropSaw.dropElement, f3.group, "After dragleave outside strip, falls back cleanly to sanitizeFolderDropData");
     assert.equal(nativeDropSaw.shouldDropIntoCollapsedTabGroup, false);
+  } finally {
+    teardownGroupDrag(win);
+  }
+});
+
+test("Zia drag parity: real row pitch (card + gap), scroll-delta baseline stability without mid-transition rect corruption, Zia CSS parity, and zen-folder yield under zia-dragging-tab", () => {
+  // 1. Real row pitch includes Zia's vertical card gap (34px card + 6px gap = 40px)
+  assert.equal(
+    computeRowPitch(
+      [
+        { top: 100, height: 34 },
+        { top: 140, height: 34 },
+        { top: 180, height: 34 },
+      ],
+      0,
+      34,
+    ),
+    40,
+  );
+  assert.equal(computeRowPitch([{ top: 0, height: 36 }], 0, 36), 36);
+
+  const { doc, makeEl } = createDragDom();
+  doc.documentElement.setAttribute("data-zao-zia", "true");
+  const tabContainer = makeEl("div");
+  const ws = makeEl("zen-workspace");
+  const strip = makeEl("div");
+  strip.scrollTop = 0;
+  strip.scrollHeight = 600;
+  strip.clientHeight = 200;
+  strip._rect = { left: 8, top: 0, width: 220, height: 200, right: 228, bottom: 200 };
+
+  // 34px tall Zia cards spaced 40px apart (6px vertical margin)
+  const f1 = makeFolder(makeEl, { id: "z1", label: "Hermes", top: 0, height: 34, headerHeight: 34, collapsed: true });
+  const f2 = makeFolder(makeEl, { id: "z2", label: "Plugins", top: 40, height: 34, headerHeight: 34, collapsed: true });
+  const f3 = makeFolder(makeEl, { id: "z3", label: "Promos", top: 80, height: 34, headerHeight: 34, collapsed: true });
+  const zf = makeFolder(makeEl, { id: "zf", label: "Native", top: 120, height: 34, headerHeight: 34, collapsed: true, tag: "zen-folder" });
+  strip.appendChild(f1.group);
+  strip.appendChild(f2.group);
+  strip.appendChild(f3.group);
+  strip.appendChild(zf.group);
+  ws.appendChild(strip);
+  tabContainer.appendChild(ws);
+  doc.body.appendChild(tabContainer);
+
+  let indicatorCalls = 0;
+  const service = {
+    _dontAnimateTabMove: false,
+    startTabDrag() {},
+    handle_dragover() {},
+    handle_drop() {},
+    clearDragOverVisuals() {},
+    _placeDropIndicator() {
+      indicatorCalls++;
+    },
+  };
+  tabContainer.tabDragAndDrop = service;
+
+  class FakeMutationObserver {
+    observe() {}
+    disconnect() {}
+  }
+
+  const win = {
+    document: doc,
+    MutationObserver: FakeMutationObserver,
+    gBrowser: { tabContainer },
+    getComputedStyle: (el) => el._computed || { display: "flex", visibility: "visible", position: "static", getPropertyValue: () => "" },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  setupGroupDrag(win);
+  try {
+    f1.labelEl._dragData = {};
+    service.startTabDrag({ clientY: 17 }, f1.labelEl, {});
+    assert.equal(service._dontAnimateTabMove, true, "Suppresses Zen native _animateTabMove during folder drag");
+    assert.equal(win._zaoGroupDrag.getActiveDrag().shiftHeight, 40, "Shift distance matches full 40px Zia row pitch (34px card + 6px gap)");
+
+    const styleText = doc.getElementById("zao-group-drag-styles")?.textContent || "";
+    assert.match(styleText, /tab-group:not\(\[split-view-group\]\)\[zia-shift\]/, "Includes Zia [zia-shift] tab-group CSS fix");
+    assert.match(styleText, /transition:\s*transform 100ms ease-out !important/, "Uses Zia's exact 100ms ease-out glide");
+    assert.match(styleText, /tab-group:not\(\[split-view-group\]\)\[zia-landing\]/, "Includes Zia [zia-landing] CSS guard");
+
+    // Drag past f2 -> f2 shifts up by full -40px pitch, and Zia mode hides Zen's blue drop indicator bar
+    const ev1 = {
+      type: "dragover",
+      target: f2.labelEl,
+      clientY: 64,
+      dataTransfer: { types: ["application/x-moz-tabbrowser-tab"], mozGetDataAt: () => f1.labelEl },
+    };
+    doc.dispatchEvent(ev1);
+    service.handle_dragover(ev1);
+    assert.equal(f2.group.style.getPropertyValue("transform"), "translate3d(0, -40px, 0)");
+    assert.equal(indicatorCalls, 0, "Under Zia, sliding gap itself is the indicator (no blue drop bar)");
+
+    // Simulate mid-transition visual rect on f2 (-12px instead of target -40px!) when scroll advances +10px:
+    // onStripScroll MUST shift cached baseline purely by scrollDelta (-10px -> top=30, midY=47) instead of
+    // re-reading mid-transition getBoundingClientRect() and corrupting midY!
+    f2.group._rect.top = 40 - 12 - 10;
+    f2.group._rect.bottom = 74 - 12 - 10;
+    strip.scrollTop = 10;
+    win._zaoGroupDrag.onStripScroll();
+    const f2Snap = win._zaoGroupDrag.getActiveDrag().activeSnapshot.items[1];
+    assert.equal(f2Snap.top, 30, "Scroll shifts baseline top purely by scrollDelta (zero mid-transition rect corruption)");
+    assert.equal(f2Snap.midY, 47);
+
+    doc.dispatchEvent({ type: "dragend" });
+    assert.equal(service._dontAnimateTabMove, false, "Restores _dontAnimateTabMove cleanly on dragend");
+
+    // macOS dragstart with clientY: 0 falls back to headerHeight / 2 (17px) instead of clamping to 0
+    f2.labelEl._dragData = {};
+    service.startTabDrag({ clientX: 0, clientY: 0 }, f2.labelEl, {});
+    assert.equal(win._zaoGroupDrag.getActiveDrag().grabOffsetY, 17, "clientY: 0 dragstart falls back to header midpoint");
+    doc.dispatchEvent({ type: "dragend" });
+
+    // When Zia already owns a native zen-folder drag (zia-dragging-tab), group-drag yields visual control
+    doc.documentElement.setAttribute("zia-dragging-tab", "true");
+    service.startTabDrag({ clientY: 137 }, zf.labelEl, {});
+    assert.equal(win._zaoGroupDrag.getActiveDrag(), null, "Yields visual transforms when Zia actively drives a native zen-folder");
+    doc.documentElement.removeAttribute("zia-dragging-tab");
   } finally {
     teardownGroupDrag(win);
   }

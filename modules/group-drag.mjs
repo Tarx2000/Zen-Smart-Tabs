@@ -18,14 +18,15 @@ const ATTR_DRAG_SHIFT = "data-zao-drag-shift";
 const ATTR_EDGE_REORDER = "data-zao-edge-reorder";
 export const ATTR_DRAG_COLLAPSE = "data-zao-drag-collapse";
 export const AUTO_EXPAND_DELAY_MS = 650;
-export const SIBLING_SHIFT_TRANSITION = "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)";
+export const SIBLING_SHIFT_TRANSITION = "transform 100ms ease-out";
 export const DEFAULT_MIDPOINT_HYSTERESIS_PX = 5;
-export const LANDING_SETTLE_DURATION_MS = 240;
-export const LANDING_SETTLE_EASING = "cubic-bezier(0.22, 1, 0.36, 1)";
+export const LANDING_SETTLE_DURATION_MS = 180;
+export const LANDING_SETTLE_EASING = "cubic-bezier(0.2, 0.8, 0.2, 1)";
+export const ZIA_LANDING_ANIM_ID = "zia-land";
 const DRAG_LIFT_SCALE = 1.012;
 const DRAG_LIFT_FILTER = "drop-shadow(0 8px 18px rgba(0, 0, 0, 0.26)) drop-shadow(0 2px 5px rgba(0, 0, 0, 0.14))";
 const DRAG_OPACITY_TRANSITION = "opacity 110ms ease";
-const LANDING_SETTLE_START_OPACITY = 0.25;
+const LANDING_SETTLE_START_OPACITY = 0.72;
 const TAB_DRAG_TYPES = ["application/x-moz-tabbrowser-tab", "application/x-moz-tab", "text/tab"];
 const SIBLING_TAGS = new Set(["tab", "tab-group", "zen-folder", "tab-split-view-wrapper"]);
 
@@ -41,9 +42,24 @@ const DRAG_STYLES_CSS = `
 [${ATTR_DRAGGING_FOLDER}="true"] > .tab-group-overflow-count-container {
   display: none !important;
 }
+:root:has([${ATTR_DRAGGING_FOLDER}="true"]) :is(zen-workspace, .zen-workspace-pinned-tabs-section, .zen-workspace-normal-tabs-section):has([${ATTR_DRAGGING_FOLDER}="true"]) {
+  position: relative;
+  z-index: 50 !important;
+}
+#tabbrowser-tabs tab-group:not([split-view-group])[zia-shift] {
+  position: relative !important;
+  transform: translateY(var(--zia-drag-y)) !important;
+  transition: transform 100ms ease-out !important;
+  z-index: 1 !important;
+}
+#tabbrowser-tabs tab-group:not([split-view-group])[zia-landing] {
+  transition: none !important;
+  visibility: visible !important;
+}
 @media (prefers-reduced-motion: reduce) {
   [${ATTR_DRAG_SHIFT}="true"],
-  [${ATTR_DRAGGING_FOLDER}="true"] {
+  [${ATTR_DRAGGING_FOLDER}="true"],
+  #tabbrowser-tabs tab-group:not([split-view-group])[zia-shift] {
     transition: none !important;
   }
 }
@@ -294,6 +310,43 @@ export const computeEdgeScrollVelocity = ({
     return Math.max(1, Math.round(maxSpeed * ratio));
   }
   return 0;
+};
+
+/**
+ * Pure helper: compute the real vertical row pitch (card height + vertical gap/margin)
+ * from adjacent compact items in a snapshot so shifted siblings land pixel-exact
+ * without overlapping or snapping on drop (matching Zia's row-pitch measurement).
+ *
+ * @param {Array<{top: number, height: number}>} items
+ * @param {number} originIndex
+ * @param {number} fallbackHeight
+ * @returns {number}
+ */
+export const computeRowPitch = (items, originIndex, fallbackHeight) => {
+  const base = Number.isFinite(fallbackHeight) && fallbackHeight >= 24 ? Math.round(fallbackHeight) : 36;
+  if (!Array.isArray(items) || items.length < 2) return base;
+  const fits = (gap) => Number.isFinite(gap) && gap >= base && gap <= base * 1.65;
+
+  let best = Infinity;
+  if (Number.isInteger(originIndex) && originIndex >= 0 && originIndex < items.length) {
+    const mine = items[originIndex];
+    if (originIndex + 1 < items.length) {
+      const gap = items[originIndex + 1].top - mine.top;
+      if (fits(gap) && gap < best) best = gap;
+    }
+    if (originIndex - 1 >= 0) {
+      const prev = items[originIndex - 1];
+      const gap = mine.top - prev.top;
+      if (fits(gap) && gap < best) best = gap;
+    }
+  }
+  if (best === Infinity) {
+    for (let i = 1; i < items.length; i++) {
+      const gap = items[i].top - items[i - 1].top;
+      if (fits(gap) && gap < best) best = gap;
+    }
+  }
+  return best < Infinity ? Math.round(best) : base;
 };
 
 export const setupGroupDrag = (win = globalThis.window) => {
@@ -724,7 +777,7 @@ export const setupGroupDrag = (win = globalThis.window) => {
   };
 
   const snapshotContainer = (container, draggedFolder, prevShifted, activeSession = null) => {
-    if (!container?.children) return { container, items: [], originIndex: -1 };
+    if (!container?.children) return { container, items: [], originIndex: -1, baseScrollTop: 0 };
     const items = [];
     let originIndex = -1;
     for (const child of container.children) {
@@ -748,7 +801,8 @@ export const setupGroupDrag = (win = globalThis.window) => {
       if (child === draggedFolder) originIndex = items.length;
       items.push({ el: child, ...bounds });
     }
-    return { container, items, originIndex };
+    const sc = activeSession?.scrollContainer || findScrollContainer(container);
+    return { container, items, originIndex, baseScrollTop: sc ? sc.scrollTop || 0 : 0 };
   };
 
   const restoreStyleProp = (node, prop, value, priority = "") => {
@@ -765,12 +819,16 @@ export const setupGroupDrag = (win = globalThis.window) => {
       node.removeAttribute?.(ATTR_DRAG_SHIFT);
       restoreStyleProp(node, "transition", saved.prevTransition, saved.prevTransitionPriority);
       restoreStyleProp(node, "will-change", saved.prevWillChange, saved.prevWillChangePriority);
+      restoreStyleProp(node, "position", saved.prevPosition, saved.prevPositionPriority);
+      restoreStyleProp(node, "z-index", saved.prevZIndex, saved.prevZIndexPriority);
     }
     restoreStyleProp(node, "transform", saved.prevTransform, saved.prevTransformPriority);
     if (!immediate) {
       node.removeAttribute?.(ATTR_DRAG_SHIFT);
       restoreStyleProp(node, "transition", saved.prevTransition, saved.prevTransitionPriority);
       restoreStyleProp(node, "will-change", saved.prevWillChange, saved.prevWillChangePriority);
+      restoreStyleProp(node, "position", saved.prevPosition, saved.prevPositionPriority);
+      restoreStyleProp(node, "z-index", saved.prevZIndex, saved.prevZIndexPriority);
     }
   };
 
@@ -785,6 +843,7 @@ export const setupGroupDrag = (win = globalThis.window) => {
   const ensureSiblingEntry = (session, node, reduced) => {
     let entry = session.shiftedNodes.get(node);
     if (!entry) {
+      const computed = win.getComputedStyle?.(node);
       entry = {
         dy: 0,
         prevTransform: getStyleProp(node, "transform"),
@@ -793,9 +852,20 @@ export const setupGroupDrag = (win = globalThis.window) => {
         prevTransitionPriority: getStylePriority(node, "transition"),
         prevWillChange: getStyleProp(node, "will-change"),
         prevWillChangePriority: getStylePriority(node, "will-change"),
+        prevPosition: getStyleProp(node, "position"),
+        prevPositionPriority: getStylePriority(node, "position"),
+        prevZIndex: getStyleProp(node, "z-index"),
+        prevZIndexPriority: getStylePriority(node, "z-index"),
         armedTransition: false,
       };
       session.shiftedNodes.set(node, entry);
+      if (!computed?.position || computed.position === "static") {
+        setStyleProp(node, "position", "relative", "important");
+      }
+      setStyleProp(node, "z-index", "1", "important");
+      // Pre-place every sibling at numeric 0px transform (matching Zia's place(node, 0, false))
+      // so Gecko stays on a single compositor layer and interpolates 0px <-> ±pitch cleanly.
+      setStyleProp(node, "transform", "translate3d(0, 0px, 0)", "important");
     }
     if (!reduced) {
       node.setAttribute?.(ATTR_DRAG_SHIFT, "true");
@@ -841,15 +911,11 @@ export const setupGroupDrag = (win = globalThis.window) => {
       for (const node of targets) {
         nextTouched.add(node);
         const entry = ensureSiblingEntry(session, node, reduced);
+        const targetTransform = `translate3d(0, ${Math.round(dy)}px, 0)`;
         const currentTransform = getStyleProp(node, "transform");
-        const needsRepair = dy !== 0 && !currentTransform;
-        if (entry.dy !== dy || needsRepair) {
+        if (entry.dy !== dy || currentTransform !== targetTransform) {
           entry.dy = dy;
-          if (dy === 0) {
-            restoreStyleProp(node, "transform", entry.prevTransform, entry.prevTransformPriority);
-          } else {
-            setStyleProp(node, "transform", `translate3d(0, ${Math.round(dy)}px, 0)`, "important");
-          }
+          setStyleProp(node, "transform", targetTransform, "important");
         }
       }
     }
@@ -869,8 +935,9 @@ export const setupGroupDrag = (win = globalThis.window) => {
       if (!reduced && getStyleProp(node, "transition") !== SIBLING_SHIFT_TRANSITION) {
         setStyleProp(node, "transition", SIBLING_SHIFT_TRANSITION, "important");
       }
-      if (entry.dy !== 0 && !getStyleProp(node, "transform")) {
-        setStyleProp(node, "transform", `translate3d(0, ${Math.round(entry.dy)}px, 0)`, "important");
+      const expected = `translate3d(0, ${Math.round(entry.dy || 0)}px, 0)`;
+      if (getStyleProp(node, "transform") !== expected) {
+        setStyleProp(node, "transform", expected, "important");
       }
     }
   };
@@ -969,6 +1036,7 @@ export const setupGroupDrag = (win = globalThis.window) => {
     const header = groupHeader(folder);
     const targets = header && header !== folder ? [folder, header] : [folder];
     for (const node of targets) {
+      node.removeAttribute?.("zia-landing");
       const anim = activeLandingAnims.get(node);
       if (!anim) continue;
       activeLandingAnims.delete(node);
@@ -979,7 +1047,8 @@ export const setupGroupDrag = (win = globalThis.window) => {
   };
 
   const cancelAllLandingAnimations = () => {
-    for (const anim of activeLandingAnims.values()) {
+    for (const [node, anim] of activeLandingAnims) {
+      node?.removeAttribute?.("zia-landing");
       try {
         anim.cancel?.();
       } catch {}
@@ -988,10 +1057,9 @@ export const setupGroupDrag = (win = globalThis.window) => {
   };
 
   /**
-   * Zen-style fade-in & gentle landing settle on the dragged folder box after drop/end.
-   * Uses `resolveDragTarget` (`folder` when non-`display:contents`, e.g. Zia cards painted
-   * on `tab-group`/`tab-group::before` and `zen-folder`; `header` for `display:contents`
-   * `tab-group`) so the entire card border, wash, icon, label, and chevron settle as one unit.
+   * Zia-compatible fade-in & smooth landing glide on the dragged folder box after drop/end.
+   * Sets `zia-landing="true"` and `anim.id = "zia-land"` so Zia's post-drop `settle()`/`wipe()`
+   * loop explicitly preserves this glide instead of canceling it on frame 1.
    */
   const playDropLandingSettle = (folder, { deltaY = 0, isContents = null } = {}) => {
     if (!folder?.isConnected || prefersReducedMotion(win)) return null;
@@ -1004,6 +1072,7 @@ export const setupGroupDrag = (win = globalThis.window) => {
     const settleTarget = resolveDragTarget(folder, header, folderIsContents);
     if (!settleTarget || typeof settleTarget.animate !== "function") return null;
     const dy = Number.isFinite(deltaY) ? Math.round(deltaY) : 0;
+    settleTarget.setAttribute?.("zia-landing", "true");
     try {
       const anim = settleTarget.animate(
         [
@@ -1023,16 +1092,23 @@ export const setupGroupDrag = (win = globalThis.window) => {
         },
       );
       if (anim) {
+        try {
+          anim.id = ZIA_LANDING_ANIM_ID;
+        } catch {}
         activeLandingAnims.set(settleTarget, anim);
         const cleanup = () => {
           if (activeLandingAnims.get(settleTarget) === anim) {
             activeLandingAnims.delete(settleTarget);
+            settleTarget.removeAttribute?.("zia-landing");
           }
         };
         anim.finished?.then?.(cleanup, cleanup);
+      } else {
+        settleTarget.removeAttribute?.("zia-landing");
       }
       return anim || null;
     } catch {
+      settleTarget.removeAttribute?.("zia-landing");
       return null;
     }
   };
@@ -1215,7 +1291,7 @@ export const setupGroupDrag = (win = globalThis.window) => {
       if (Number.isFinite(session.lastClientY)) {
         positionDraggedFolder(session, session.lastClientY, "1");
       }
-      refreshActiveDragSnapshots();
+      refreshActiveDragSnapshots({ fromScroll: true });
       const snapshot = session.activeSnapshot;
       if (snapshot && Number.isFinite(session.lastClientY)) {
         const targetIndex = resolveTargetIndex({
@@ -1263,6 +1339,9 @@ export const setupGroupDrag = (win = globalThis.window) => {
     restoreDraggedVisuals(session);
     session.folder?.removeAttribute?.(ATTR_DRAGGING_FOLDER);
     clearZenLandingVisibility(service, session.folder);
+    if (service && session.savedDontAnimate !== undefined) {
+      service._dontAnimateTabMove = session.savedDontAnimate;
+    }
 
     const settleTarget = resolveDragTarget(
       session.folder,
@@ -1274,7 +1353,7 @@ export const setupGroupDrag = (win = globalThis.window) => {
       animateLanding && Number.isFinite(effectiveReleaseTop) && Number.isFinite(landedRect?.top)
         ? effectiveReleaseTop - landedRect.top
         : 0;
-    const maxTravel = session.wasExpanded ? 24 : 48;
+    const maxTravel = session.wasExpanded ? 120 : 600;
     const landingDeltaY = Math.max(-maxTravel, Math.min(maxTravel, Math.round(rawDeltaY)));
 
     if (!session.reexpanded) {
@@ -1329,19 +1408,31 @@ export const setupGroupDrag = (win = globalThis.window) => {
         : headerRect;
 
     const originContainer = folder.parentElement;
-    // Compact single-row shift height (expanded folders were collapsed above).
     const headerHeight = Math.max(24, Math.round(headerRect.height || folderBounds.height || 36));
-    const shiftHeight = headerHeight;
     const originBaselineTop = Number.isFinite(dragTargetRect?.top) ? dragTargetRect.top : headerRect.top || 0;
-    const grabOffsetY = Number.isFinite(event?.clientY)
-      ? Math.max(0, Math.min(headerHeight, event.clientY - originBaselineTop))
-      : headerHeight / 2;
+    const rawStartY =
+      Number.isFinite(event?.clientY) && !(event?.clientX === 0 && event?.clientY === 0) && event.clientY !== 0
+        ? event.clientY
+        : Number.isFinite(event?.screenY) && event.screenY > 0 && Number.isFinite(win.mozInnerScreenY)
+          ? event.screenY - win.mozInnerScreenY
+          : null;
+    const grabOffsetY =
+      rawStartY !== null
+        ? Math.max(0, Math.min(headerHeight, rawStartY - originBaselineTop))
+        : headerHeight / 2;
 
     const scrollContainer = findScrollContainer(originContainer);
     const originScrollTop = scrollContainer ? scrollContainer.scrollTop || 0 : 0;
 
-    // Snapshot baseline sibling bounds BEFORE lifting/translating dragTarget.
+    // Snapshot baseline sibling bounds BEFORE lifting/translating dragTarget, then derive
+    // real row pitch (card height + vertical gap) matching Zia so siblings never overlap or snap.
     const originSnapshot = snapshotContainer(originContainer, folder, null, null);
+    const shiftHeight = computeRowPitch(originSnapshot.items, originSnapshot.originIndex, headerHeight);
+    let savedDontAnimate;
+    if (service) {
+      savedDontAnimate = service._dontAnimateTabMove;
+      service._dontAnimateTabMove = true;
+    }
 
     activeDrag = {
       folder,
@@ -1365,6 +1456,7 @@ export const setupGroupDrag = (win = globalThis.window) => {
       lastVisualTop: originBaselineTop,
       savedDragStyles: null,
       dragStylesRestored: false,
+      savedDontAnimate,
       shiftedNodes: new Map(),
       lastTargetIndex: originSnapshot.originIndex,
       lastContainer: originContainer,
@@ -1376,8 +1468,8 @@ export const setupGroupDrag = (win = globalThis.window) => {
       lastClientY: Number.isFinite(event?.clientY) ? event.clientY : null,
     };
 
-    // Pre-arm inline !important transitions on siblings BEFORE any transform changes
-    // so even the very first sibling shift glides smoothly with zero first-frame pop.
+    // Pre-arm inline !important transitions + numeric 0px transforms on siblings BEFORE any
+    // shift changes so even the very first sibling slide glides smoothly with zero first-frame pop.
     armSiblingTransitions(activeDrag, originSnapshot);
     applyDraggedVisuals(activeDrag);
 
@@ -1386,7 +1478,7 @@ export const setupGroupDrag = (win = globalThis.window) => {
     }
   };
 
-  const refreshActiveDragSnapshots = () => {
+  const refreshActiveDragSnapshots = ({ fromScroll = false } = {}) => {
     if (!activeDrag) return;
     if (activeDrag.scrollContainer?.isConnected && Number.isFinite(activeDrag.lastClientY)) {
       const scrollDelta = (activeDrag.scrollContainer.scrollTop || 0) - activeDrag.originScrollTop;
@@ -1394,6 +1486,24 @@ export const setupGroupDrag = (win = globalThis.window) => {
         const curOpacity = getStyleProp(activeDrag.dragTarget, "opacity") || "1";
         positionDraggedFolder(activeDrag, activeDrag.lastClientY, curOpacity);
       }
+    }
+    if (fromScroll) {
+      // Shift cached baseline coordinates purely by scrollTop delta rather than re-reading
+      // live getBoundingClientRect() on mid-transition siblings (which corrupts midY by ±25px!).
+      const sc = activeDrag.scrollContainer;
+      const curScrollTop = sc?.isConnected ? sc.scrollTop || 0 : 0;
+      for (const snapshot of activeDrag.snapshots.values()) {
+        const delta = curScrollTop - (snapshot.baseScrollTop || 0);
+        if (!delta) continue;
+        snapshot.baseScrollTop = curScrollTop;
+        for (const item of snapshot.items) {
+          item.top -= delta;
+          item.bottom -= delta;
+          item.midY -= delta;
+          if (Number.isFinite(item.splitY)) item.splitY -= delta;
+        }
+      }
+      return;
     }
     const refreshed = new Map();
     for (const container of activeDrag.snapshots.keys()) {
@@ -1503,8 +1613,23 @@ export const setupGroupDrag = (win = globalThis.window) => {
   const invalidateDragCache = () => {
     headerRects.clear();
     cachedThreshold = null;
-    refreshActiveDragSnapshots();
+    refreshActiveDragSnapshots({ fromScroll: false });
   };
+
+  const onStripScroll = () => {
+    headerRects.clear();
+    refreshActiveDragSnapshots({ fromScroll: true });
+  };
+
+  const isZiaActive = () =>
+    Boolean(doc.documentElement?.getAttribute?.("data-zao-zia") === "true");
+
+  const isZiaDrivingZenFolder = (folder) =>
+    Boolean(
+      folder &&
+      (tagOf(folder) === "zen-folder" || folder.isZenFolder) &&
+      doc.documentElement?.hasAttribute?.("zia-dragging-tab"),
+    );
 
   const service = win.gBrowser.tabContainer.tabDragAndDrop;
   const nativeStart = service?.startTabDrag;
@@ -1513,6 +1638,12 @@ export const setupGroupDrag = (win = globalThis.window) => {
     const draggedFolder = resolveDraggedFolder(tab);
 
     if (!draggedFolder) {
+      return nativeStart.call(this, event, tab, options, ...rest);
+    }
+
+    // If Zia's own drag engine already claimed this native zen-folder (zia-dragging-tab),
+    // yield visual transforms to Zia so both engines never fight; keep anti-nesting active.
+    if (isZiaDrivingZenFolder(draggedFolder)) {
       return nativeStart.call(this, event, tab, options, ...rest);
     }
 
@@ -1559,10 +1690,12 @@ export const setupGroupDrag = (win = globalThis.window) => {
       const targetCrossSection = Boolean(event?.target && isCrossSectionNode(draggedPinned, event.target));
 
       if (activeDrag) {
-        // Re-apply after nativeOver BEFORE syncing drop data so activeDrag's live
-        // visual gap is up-to-date and drives WYSIWYG dropElement/dropBefore.
-        lastHandledDragEvent = null;
-        updateFolderDragPreview(event);
+        if (event && event === lastHandledDragEvent) {
+          // Document capture already applied shifts for this event; just ensure nativeOver didn't clear them.
+          ensureActiveDragTransforms(activeDrag);
+        } else {
+          updateFolderDragPreview(event);
+        }
       }
 
       try {
@@ -1592,7 +1725,7 @@ export const setupGroupDrag = (win = globalThis.window) => {
         } else if (hasLiveSlot) {
           const slotPlacement = syncDropDataFromSlot(data, activeDrag.activeSnapshot, activeDrag.lastTargetIndex);
           this.clearDragOverVisuals?.();
-          if (slotPlacement.dropElement && slotPlacement.indicatorPos) {
+          if (!isZiaActive() && slotPlacement.dropElement && slotPlacement.indicatorPos) {
             this._placeDropIndicator?.(slotPlacement.indicatorPos);
           }
         } else {
@@ -1937,7 +2070,7 @@ export const setupGroupDrag = (win = globalThis.window) => {
   // activeDrag for pre/post-drop anti-nesting guards and re-expanding at the new slot).
   doc.addEventListener("drop", onDropOrEndEvent, false);
   doc.addEventListener("dragend", onDropOrEndEvent, true);
-  tabContainer.addEventListener("scroll", invalidateDragCache, { capture: true, passive: true });
+  tabContainer.addEventListener("scroll", onStripScroll, { capture: true, passive: true });
   win.addEventListener("resize", invalidateDragCache, { passive: true });
 
   win._zaoGroupDrag = {
@@ -1950,6 +2083,7 @@ export const setupGroupDrag = (win = globalThis.window) => {
     onDragLeave,
     onDragEndOrDrop,
     onDropOrEndEvent,
+    onStripScroll,
     invalidateDragCache,
     restore,
     endFolderDrag,
@@ -1982,7 +2116,7 @@ export const teardownGroupDrag = (win = globalThis.window) => {
   win.document.removeEventListener("dragleave", state.onDragLeave, true);
   win.document.removeEventListener("drop", state.onDropOrEndEvent, false);
   win.document.removeEventListener("dragend", state.onDropOrEndEvent, true);
-  state.tabContainer?.removeEventListener("scroll", state.invalidateDragCache, true);
+  state.tabContainer?.removeEventListener("scroll", state.onStripScroll || state.invalidateDragCache, true);
   win.removeEventListener("resize", state.invalidateDragCache);
   const styleEl = state.getStyleEl?.() || win.document.getElementById?.(STYLE_ID);
   try {

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.17.1 — 2026-11-27
+
+### Fixed
+- **Zia normal-tab & folder sibling slide parity (`[zia-shift]`):** Restored Zia's exact `100ms ease-out` `transform` glide on `tab-group:not([split-view-group])[zia-shift]` across all sidebar modes (fixing Zia's omission of `tab-group` from its `[zia-shift]` rule while its folder rule forced `transition: none !important`).
+- **Drop landing glide survival under Zia (`zia-land` / `[zia-landing]`):** Matched Zia's `180ms cubic-bezier(0.2, 0.8, 0.2, 1)` landing glide, tagged animations with `anim.id = "zia-land"` and `zia-landing="true"`, and suppressed Zen's `_dontAnimateTabMove` so Zia's post-drop `settle()`/`wipe()` loop no longer cancels folder landing animations on frame 1.
+- **Zero mid-transition scroll corruption & exact Zia row pitch:** Shifted cached drag snapshots purely by `scrollTop` delta on scroll instead of re-reading mid-transition sibling rects, measured true vertical row pitch (card height + gap), kept siblings on numeric `translate3d(0, 0px, 0)` compositor layers, guarded `clientY === 0` `dragstart` grab offsets, hid Zen's blue drop indicator bar under Zia, and yielded visual transforms when Zia actively drives a native `<zen-folder>` (`zia-dragging-tab`).
+
 ## 1.17.0 — 2026-11-27
 
 ### Added

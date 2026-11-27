@@ -20,7 +20,7 @@
   "image": "https://raw.githubusercontent.com/Tarx2000/Zen-Smart-Tabs/main/assets/image.png",
   "author": "Tarx2000 (inspired by Zen Tab Sorting, OpenTabSort Zen & Zen Tab Wand)",
   "ai": "yes",
-  "version": "1.17.0",
+  "version": "1.17.1",
   "preferences": "preferences.json",
   "tags": [
     "Tabs",
