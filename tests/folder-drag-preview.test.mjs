@@ -665,7 +665,7 @@ test("folder drag: translates real folder element in place (exact Zia/Zen design
     assert.equal(f1.group.style.getPropertyValue("transition"), "opacity 110ms ease");
     assert.equal(f1.group.style.getPropertyPriority("transition"), "important");
     assert.match(f1.group.style.getPropertyValue("filter"), /drop-shadow\(/);
-    assert.equal(f1.group.style.getPropertyValue("transform"), "translate3d(0, 0px, 0) scale(1.012)");
+    assert.equal(f1.group.style.getPropertyValue("transform"), "translate3d(0, 0px, 0)");
     assert.equal(f1.group.style.getPropertyPriority("transform"), "important");
     assert.equal(f1.labelEl.textContent, "Hermes Agent Tools", "Original label stays completely untouched");
 
@@ -694,7 +694,7 @@ test("folder drag: translates real folder element in place (exact Zia/Zen design
     const evDown = makeDragOver(tab2, 95);
     doc.dispatchEvent(evDown);
     service.handle_dragover(evDown);
-    assert.equal(f1.group.style.getPropertyValue("transform"), "translate3d(0, 45px, 0) scale(1.012)");
+    assert.equal(f1.group.style.getPropertyValue("transform"), "translate3d(0, 45px, 0)");
     assert.equal(tab2.style.getPropertyValue("transform"), "translate3d(0, -36px, 0)");
     assert.equal(tab2.style.getPropertyPriority("transform"), "important");
     assert.equal(tab2.style.getPropertyValue("transition"), SIBLING_SHIFT_TRANSITION);
@@ -778,8 +778,8 @@ test("folder drag: translates real folder element in place (exact Zia/Zen design
     assert.equal(landing.keyframes[0].opacity, 0.72);
     assert.equal(landing.keyframes[1].opacity, 1);
     assert.equal(landing.id, ZIA_LANDING_ANIM_ID);
-    assert.match(landing.keyframes[0].transform, /translate3d\(0, -?\d+px, 0\) scale\(1\.012\)/);
-    assert.equal(landing.keyframes[1].transform, "translate3d(0, 0, 0) scale(1)");
+    assert.match(landing.keyframes[0].transform, /translate3d\(0, -?\d+px, 0\)/);
+    assert.equal(landing.keyframes[1].transform, "translate3d(0, 0, 0)");
     assert.equal(landing.options.duration, LANDING_SETTLE_DURATION_MS);
     assert.equal(landing.options.easing, LANDING_SETTLE_EASING);
     assert.equal(landing.options.fill, "none");
@@ -1934,7 +1934,7 @@ test("display:contents folder translates real header (preserving Zia/Zen DOM), r
     // 1. display:contents folder translates fA.header directly (NOT 0x0 fA.group!)
     assert.equal(win._zaoGroupDrag.getActiveDrag().dragTarget, fA.header);
     assert.equal(fA.group.style.getPropertyValue("transform"), "");
-    assert.equal(fA.header.style.getPropertyValue("transform"), "translate3d(0, 0px, 0) scale(1.012)");
+    assert.equal(fA.header.style.getPropertyValue("transform"), "translate3d(0, 0px, 0)");
     assert.equal(fA.header.style.getPropertyValue("z-index"), "2147483640");
     assert.match(fA.header.style.getPropertyValue("filter"), /^brightness\(1\.02\) drop-shadow\(/);
 
@@ -2077,9 +2077,9 @@ test("drop fade-in & landing settle: coordinates with auto-re-expand, suppresses
     assert.equal(anim1.id, ZIA_LANDING_ANIM_ID, "Landing glide sets anim.id = 'zia-land' so Zia's wipe() loop never kills it");
     assert.equal(expFolder.group.getAttribute("zia-landing"), "true", "Sets zia-landing='true' so Zia's [zia-settling] never zeroes transform mid-glide");
     assert.equal(anim1.keyframes[0].opacity, 0.72);
-    assert.equal(anim1.keyframes[0].transform, "translate3d(0, 16px, 0) scale(1.012)");
+    assert.equal(anim1.keyframes[0].transform, "translate3d(0, 16px, 0)");
     assert.equal(anim1.keyframes[1].opacity, 1);
-    assert.equal(anim1.keyframes[1].transform, "translate3d(0, 0, 0) scale(1)");
+    assert.equal(anim1.keyframes[1].transform, "translate3d(0, 0, 0)");
     assert.equal(anim1.options.duration, LANDING_SETTLE_DURATION_MS);
     assert.equal(anim1.options.easing, LANDING_SETTLE_EASING);
     assert.equal(anim1.options.fill, "none");
@@ -2180,7 +2180,7 @@ test("edge auto-scroll keeps translated real dragged folder aligned with cursor 
       clientY: 196,
       dataTransfer: { types: ["application/x-moz-tabbrowser-tab"], mozGetDataAt: () => f0.labelEl },
     });
-    assert.equal(f0.group.style.getPropertyValue("transform"), "translate3d(0, 164px, 0) scale(1.012)", "Clamped cleanly inside scroll viewport");
+    assert.equal(f0.group.style.getPropertyValue("transform"), "translate3d(0, 164px, 0)", "Clamped cleanly inside scroll viewport");
 
     // Auto-scroll rAF advances scrollTop -> dragTarget compensates scrollDelta so visualTop stays glued at 164!
     const [rafId, cb] = [...rafQueue.entries()][0];
@@ -2190,7 +2190,7 @@ test("edge auto-scroll keeps translated real dragged folder aligned with cursor 
     assert.ok(scrolled > 0);
     assert.equal(
       f0.group.style.getPropertyValue("transform"),
-      `translate3d(0, ${164 + scrolled}px, 0) scale(1.012)`,
+      `translate3d(0, ${164 + scrolled}px, 0)`,
       "Auto-scroll advances translate3d by scrollDelta so real card stays glued under cursor",
     );
 
@@ -2540,6 +2540,137 @@ test("Zia drag parity: real row pitch (card + gap), scroll-delta baseline stabil
     service.startTabDrag({ clientY: 137 }, zf.labelEl, {});
     assert.equal(win._zaoGroupDrag.getActiveDrag(), null, "Yields visual transforms when Zia actively drives a native zen-folder");
     doc.documentElement.removeAttribute("zia-dragging-tab");
+  } finally {
+    teardownGroupDrag(win);
+  }
+});
+
+test("v1.17.2 regressions: zen-workspace never gets position:relative, Gecko CSSOM serialization causes zero transition/transform thrash, macOS (0,0) dragover & inner-gap dragleave never reset shifts", () => {
+  const { doc, makeEl } = createDragDom();
+  const toolbox = makeEl("toolbox");
+  toolbox.id = "navigator-toolbox";
+  toolbox._rect = { left: 0, top: 0, width: 240, height: 600, right: 240, bottom: 600 };
+
+  const tabContainer = makeEl("div");
+  tabContainer._rect = { left: 0, top: 0, width: 240, height: 600, right: 240, bottom: 600 };
+  const ws = makeEl("zen-workspace");
+  const strip = makeEl("div");
+
+  const f0 = makeFolder(makeEl, { id: "g0", label: "One", top: 0, height: 34, headerHeight: 34, collapsed: true });
+  const f1 = makeFolder(makeEl, { id: "g1", label: "Two", top: 40, height: 34, headerHeight: 34, collapsed: true });
+  const f2 = makeFolder(makeEl, { id: "g2", label: "Three", top: 80, height: 34, headerHeight: 34, collapsed: true });
+
+  // Simulate Gecko CSSOM serialization: `100ms` -> `0.1s`, `translate3d(0, -40px, 0)` -> `translate3d(0px, -40px, 0px)`
+  let f1TransitionWrites = 0;
+  let f1TransformWrites = 0;
+  const origSet = f1.group.style.setProperty.bind(f1.group.style);
+  const origGet = f1.group.style.getPropertyValue.bind(f1.group.style);
+  f1.group.style.setProperty = (prop, val, prio) => {
+    if (prop === "transition") f1TransitionWrites++;
+    if (prop === "transform") f1TransformWrites++;
+    return origSet(prop, val, prio);
+  };
+  f1.group.style.getPropertyValue = (prop) => {
+    const raw = origGet(prop);
+    if (prop === "transition" && raw === "transform 100ms ease-out") return "transform 0.1s ease-out";
+    if (prop === "transform" && raw.startsWith("translate3d(0, ")) {
+      return raw.replace("translate3d(0, ", "translate3d(0px, ").replace(", 0)", ", 0px)");
+    }
+    return raw;
+  };
+
+  strip.appendChild(f0.group);
+  strip.appendChild(f1.group);
+  strip.appendChild(f2.group);
+  ws.appendChild(strip);
+  tabContainer.appendChild(ws);
+  toolbox.appendChild(tabContainer);
+  doc.body.appendChild(toolbox);
+
+  const service = { startTabDrag() {}, handle_dragover() {}, handle_drop() {} };
+  tabContainer.tabDragAndDrop = service;
+
+  class FakeMutationObserver {
+    observe() {}
+    disconnect() {}
+  }
+
+  const win = {
+    document: doc,
+    MutationObserver: FakeMutationObserver,
+    gBrowser: { tabContainer },
+    getComputedStyle: () => ({ display: "flex", visibility: "visible", position: "relative", getPropertyValue: () => "" }),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  setupGroupDrag(win);
+  try {
+    f0.labelEl._dragData = {};
+    service.startTabDrag({ clientX: 80, clientY: 17 }, f0.labelEl, {});
+
+    // 1. CSS MUST NOT put `position: relative` on `zen-workspace` (which is natively position:absolute!)
+    const styleText = (doc.getElementById("zao-group-drag-styles")?.textContent || "").replace(/\/\*[\s\S]*?\*\//g, "");
+    const wsBlock = styleText.match(/(?:^|\n)[^{]*\bzen-workspace(?!-)[^{]*\{[^}]*\}/);
+    assert.ok(wsBlock, "Includes dedicated zen-workspace z-index rule");
+    assert.equal(
+      /position\s*:/.test(wsBlock[0]),
+      false,
+      "zen-workspace must NEVER be overridden to position:relative (causes right-edge width overflow)",
+    );
+    assert.match(wsBlock[0], /z-index:\s*50 !important;/);
+
+    // 2. Drag past f1 -> shifts f1 once, then repeated dragovers with Gecko CSSOM serialization do ZERO rewrites!
+    f1TransitionWrites = 0;
+    f1TransformWrites = 0;
+    for (let i = 0; i < 5; i++) {
+      const ev = {
+        type: "dragover",
+        target: f1.labelEl,
+        clientX: 100,
+        clientY: 64 + i,
+        dataTransfer: { types: ["application/x-moz-tabbrowser-tab"], mozGetDataAt: () => f0.labelEl },
+      };
+      doc.dispatchEvent(ev);
+      service.handle_dragover(ev);
+    }
+    assert.equal(f1TransformWrites, 1, "Gecko serialized translate3d(0px, -40px, 0px) must trigger ZERO redundant transform writes");
+    assert.equal(f1TransitionWrites, 0, "Gecko serialized 'transform 0.1s ease-out' must trigger ZERO redundant transition writes");
+
+    // 3. macOS bogus (clientX: 0, clientY: 0) dragover MUST NOT jump targetIndex back to 0!
+    const bogusEv = {
+      type: "dragover",
+      target: f1.labelEl,
+      clientX: 0,
+      clientY: 0,
+      dataTransfer: { types: ["application/x-moz-tabbrowser-tab"], mozGetDataAt: () => f0.labelEl },
+    };
+    doc.dispatchEvent(bogusEv);
+    service.handle_dragover(bogusEv);
+    assert.equal(win._zaoGroupDrag.getActiveDrag().lastTargetIndex, 1, "Bogus (0,0) dragover must preserve current targetIndex");
+    assert.equal(f1TransformWrites, 1, "Bogus (0,0) dragover must NOT touch sibling transforms");
+
+    // 4. Shadow-DOM gap target (not directly inside tabContainer.contains, but pointer inside #navigator-toolbox) keeps shifts!
+    const shadowGap = { localName: "slot", host: tabContainer };
+    const gapEv = {
+      type: "dragover",
+      target: shadowGap,
+      clientX: 100,
+      clientY: 66,
+      dataTransfer: { types: ["application/x-moz-tabbrowser-tab"], mozGetDataAt: () => f0.labelEl },
+    };
+    doc.dispatchEvent(gapEv);
+    service.handle_dragover(gapEv);
+    assert.equal(win._zaoGroupDrag.getActiveDrag().leftStrip, false, "Shadow DOM gap inside sidebar must NOT mark leftStrip=true");
+    assert.equal(f1TransformWrites, 1);
+
+    // 5. Spurious Gecko inner-boundary dragleave with relatedTarget=null while pointer is inside sidebar rect MUST NOT reset shifts!
+    doc.dispatchEvent({ type: "dragleave", target: f1.labelEl, relatedTarget: null, clientX: 100, clientY: 66 });
+    assert.equal(win._zaoGroupDrag.getActiveDrag().leftStrip, false, "In-sidebar dragleave(null) must be ignored");
+    assert.equal(f0.group.style.getPropertyValue("opacity"), "1", "Dragged card must NOT flash opacity:0 on inner gap dragleave");
+    assert.equal(f1TransformWrites, 1);
+
+    doc.dispatchEvent({ type: "dragend" });
   } finally {
     teardownGroupDrag(win);
   }

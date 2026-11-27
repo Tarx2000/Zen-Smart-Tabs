@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.17.2 — 2026-11-27
+
+### Fixed
+- **Sidebar right-edge widening & overflow during drag:** Removed the `position: relative` override on `zen-workspace` (preserving Zen's native `position: absolute` layout) and removed width-expanding `scale(1.012)` during drags so tabs and folders stay pixel-exact inside the sidebar bounds with zero right-edge clipping.
+- **Sibling folder jumping & Gecko transition cancellation:**
+  - Stopped re-writing inline `transition`/`transform` every frame when Gecko CSSOM serializes `100ms` as `0.1s` or `translate3d(0, -40px, 0)` as `translate3d(0px, -40px, 0px)`, and flushed the starting `0px` transform before the first slide.
+  - Replaced fragile `tabContainer.contains(...)` checks with Shadow-DOM-aware `containsComposed` + `#navigator-toolbox` geometric bounds so 4px gaps, `<arrowscrollbox>` Shadow DOM, and spurious Gecko inner `dragleave` (`relatedTarget: null`) events never snap shifted siblings back to `0px`.
+  - Ignored macOS `(clientX: 0, clientY: 0)` `dragover` events early so they never fall through to `resolveTargetIndex({ clientY: 0 })` and jump the drop slot to index `0`.
+
+### Added
+- **Instant local Zen sync (`npm run sync:zen`):** Added `scripts/sync-local-zen.mjs` to copy local changes directly into the active Zen Sine profile, sync `mods.json`, and purge `startupCache` for immediate restart testing without waiting for GitHub/Sine caches.
+
 ## 1.17.1 — 2026-11-27
 
 ### Fixed

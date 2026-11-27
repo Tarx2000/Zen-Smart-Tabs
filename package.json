@@ -1,6 +1,6 @@
 {
   "name": "zen-smart-tabs",
-  "version": "1.17.1",
+  "version": "1.17.2",
   "private": true,
   "type": "module",
   "description": "Zen Smart Tabs Sine mod validation and provider safety harness.",
@@ -11,6 +11,7 @@
     "validate:preferences": "node scripts/validate-preferences.mjs",
     "validate:security": "node scripts/validate-security.mjs",
     "compare": "node scripts/compare-neurosort-advantages.mjs",
+    "sync:zen": "node scripts/sync-local-zen.mjs",
     "e2e:zen": "node scripts/e2e-zen.mjs",
     "e2e:workspaces": "node scripts/e2e-workspaces.mjs",
     "e2e:library": "node scripts/e2e-library.mjs",
